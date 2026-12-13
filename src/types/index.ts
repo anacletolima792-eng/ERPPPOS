@@ -31,7 +31,10 @@ export interface Product {
   stock: number;
   minStock: number;
   unit: string; // UN, KG, CX, MT, LT, PCT
-  imageUrl?: string;
+  imageUrl?: string; // Legado Base64 ou URL HTTPS externa
+  imageStoragePath?: string; // /empresas/{empresaId}/produtos/{produtoId}/principal.webp
+  thumbnailStoragePath?: string; // /empresas/{empresaId}/produtos/{produtoId}/thumb.webp
+  imageUpdatedAt?: string; // ISO timestamp para controle de cache
   createdAt?: string;
   updatedAt?: string;
 }

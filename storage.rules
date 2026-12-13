@@ -1,0 +1,23 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Isolamento estrito por empresa: somente usuários autenticados da empresa acessam suas imagens
+    match /empresas/{empresaId}/produtos/{produtoId}/{fileName} {
+      allow read: if request.auth != null && request.auth.uid == empresaId;
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == empresaId
+        && (fileName == 'thumb.webp' || fileName == 'principal.webp')
+        && request.resource != null
+        && request.resource.contentType == 'image/webp'
+        && request.resource.size <= 512 * 1024;
+
+      allow delete: if request.auth != null && request.auth.uid == empresaId;
+    }
+
+    // Bloqueio padrão para qualquer outro caminho do bucket
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

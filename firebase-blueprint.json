@@ -32,6 +32,9 @@
         "minStock": { "type": "number" },
         "unit": { "type": "string" },
         "imageUrl": { "type": "string" },
+        "imageStoragePath": { "type": "string" },
+        "thumbnailStoragePath": { "type": "string" },
+        "imageUpdatedAt": { "type": "string" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },

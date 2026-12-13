@@ -1,22 +1,57 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ChevronDown, Check, Layers, X, Tag } from 'lucide-react';
+import { ChevronDown, Check, Layers, X } from 'lucide-react';
 import { Category, Product } from '../types';
+import {
+  fetchCategoryProductCounts,
+  fetchProductsCount,
+  subscribeProductMutations,
+} from '../services/firestoreService';
 
 interface CategoryDropdownProps {
   categories: Category[];
-  products: Product[];
+  products?: Product[];
+  totalProductsCount?: number | null;
   selectedCategoryId: string;
   onSelectCategory: (categoryId: string) => void;
 }
 
 export const CategoryDropdown: React.FC<CategoryDropdownProps> = ({
   categories,
-  products,
+  products = [],
+  totalProductsCount,
   selectedCategoryId,
   onSelectCategory,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const [categoryCounts, setCategoryCounts] = useState<Record<string, number>>({});
+  const [serverTotalCount, setServerTotalCount] = useState<number>(0);
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  const loadCounts = async () => {
+    const ids = categories.map((c) => c.id).filter(Boolean);
+    if (ids.length > 0) {
+      const map = await fetchCategoryProductCounts(ids);
+      setCategoryCounts(map);
+    }
+    if (totalProductsCount === undefined || totalProductsCount === null) {
+      const total = await fetchProductsCount('all');
+      setServerTotalCount(total);
+    }
+  };
+
+  useEffect(() => {
+    loadCounts();
+    const unsub = subscribeProductMutations(() => {
+      loadCounts();
+    });
+    return () => unsub();
+  }, [categories]);
+
+  useEffect(() => {
+    if (isOpen) {
+      loadCounts();
+    }
+  }, [isOpen]);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -35,9 +70,15 @@ export const CategoryDropdown: React.FC<CategoryDropdownProps> = ({
   }, [isOpen]);
 
   const selectedCategory = categories.find((c) => c.id === selectedCategoryId);
-  const totalCount = products.length;
+  const totalCount =
+    totalProductsCount !== undefined && totalProductsCount !== null
+      ? totalProductsCount
+      : serverTotalCount || products.length;
 
   const getCategoryCount = (categoryId: string) => {
+    if (categoryCounts[categoryId] !== undefined) {
+      return categoryCounts[categoryId];
+    }
     return products.filter((p) => p.categoryId === categoryId).length;
   };
 

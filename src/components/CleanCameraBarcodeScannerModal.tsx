@@ -15,6 +15,7 @@ import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { Product } from '../types';
 import { useCart } from '../hooks/useCart';
 import { formatCurrency } from '../utils/formatters';
+import { lookupProductByBarcodeOrCode } from '../services/firestoreService';
 
 interface CleanCameraBarcodeScannerModalProps {
   isOpen: boolean;
@@ -67,7 +68,7 @@ export const CleanCameraBarcodeScannerModal: React.FC<CleanCameraBarcodeScannerM
   };
 
   // Process single scan and automatically close the modal upon reading
-  const handleLookupAndAdd = (rawCode: string) => {
+  const handleLookupAndAdd = async (rawCode: string) => {
     const clean = rawCode.trim().toLowerCase();
     if (!clean) return;
 
@@ -85,7 +86,7 @@ export const CleanCameraBarcodeScannerModal: React.FC<CleanCameraBarcodeScannerM
     playBeep();
     setScannedCode(rawCode);
 
-    const found = products.find((p) => {
+    let found: Product | null | undefined = products.find((p) => {
       const pBarcode = (p.barcode || '').trim().toLowerCase();
       const pCode = (p.code || '').trim().toLowerCase();
       return (
@@ -95,6 +96,11 @@ export const CleanCameraBarcodeScannerModal: React.FC<CleanCameraBarcodeScannerM
         `#${pCode}` === clean
       );
     });
+
+    // Fallback para busca direta no Firestore caso o produto não esteja na página atual
+    if (!found) {
+      found = await lookupProductByBarcodeOrCode(rawCode);
+    }
 
     if (found) {
       // Adiciona estritamente 1 unidade ao carrinho

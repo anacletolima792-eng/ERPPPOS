@@ -128,13 +128,12 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
     try {
       const video = videoRef.current;
       const canvas = document.createElement('canvas');
-      const targetSize = 640; // Optimize dimensions for fast load & Firestore storage
-      
       const vWidth = video.videoWidth || 640;
       const vHeight = video.videoHeight || 480;
 
-      // Crop center square
+      // Crop center square without upscaling smaller streams
       const minDim = Math.min(vWidth, vHeight);
+      const targetSize = Math.min(800, Math.max(1, minDim));
       const startX = (vWidth - minDim) / 2;
       const startY = (vHeight - minDim) / 2;
 
@@ -157,8 +156,10 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           targetSize
         );
 
-        // Quality 0.85 jpeg
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        const webpUrl = canvas.toDataURL('image/webp', 0.9);
+        const dataUrl = webpUrl.startsWith('data:image/webp')
+          ? webpUrl
+          : canvas.toDataURL('image/jpeg', 0.9);
         setCapturedPreview(dataUrl);
       }
     } catch (err) {

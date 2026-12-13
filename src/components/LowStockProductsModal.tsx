@@ -1,29 +1,30 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   X,
   AlertTriangle,
   Search,
   Package,
-  Plus,
   Edit2,
-  Trash2,
-  ArrowUpDown,
-  Barcode,
   ExternalLink,
-  ShieldAlert,
 } from 'lucide-react';
 import { Product, Category } from '../types';
 import { formatCurrency } from '../utils/formatters';
 import { filterProductsSemantically } from '../utils/semanticSearch';
-import { adjustProductStock } from '../services/firestoreService';
+import {
+  adjustProductStock,
+  fetchLowStockSummary,
+  subscribeProductMutations,
+} from '../services/firestoreService';
 import { QuantityStepper } from './QuantityStepper';
 import { ProductFormModal } from './ProductFormModal';
+import { LazyProductImage } from './LazyProductImage';
+import { hasProductImage } from '../services/imageStorageService';
 import { useAuth } from '../hooks/useAuth';
 
 interface LowStockProductsModalProps {
   isOpen: boolean;
   onClose: () => void;
-  products: Product[];
+  products?: Product[];
   categories?: Category[];
   onOpenFullInventory?: () => void;
 }
@@ -31,7 +32,7 @@ interface LowStockProductsModalProps {
 export const LowStockProductsModal: React.FC<LowStockProductsModalProps> = ({
   isOpen,
   onClose,
-  products,
+  products: propProducts,
   categories = [],
   onOpenFullInventory,
 }) => {
@@ -40,11 +41,55 @@ export const LowStockProductsModal: React.FC<LowStockProductsModalProps> = ({
   const [filterType, setFilterType] = useState<'out_of_stock' | 'low_stock'>('out_of_stock');
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [fetchedCritical, setFetchedCritical] = useState<Product[]>([]);
+  const [loadingCritical, setLoadingCritical] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (propProducts && propProducts.length > 0) {
+      setFetchedCritical(propProducts.filter((p) => p.stock <= p.minStock));
+    } else {
+      setLoadingCritical(true);
+      fetchLowStockSummary(200)
+        .then((res) => setFetchedCritical(res.items))
+        .catch(() => {})
+        .finally(() => setLoadingCritical(false));
+    }
+
+    const unsub = subscribeProductMutations((ev) => {
+      if (ev.type === 'stock_adjusted') {
+        setFetchedCritical((prev) =>
+          prev
+            .map((p) => {
+              if (p.id !== ev.productId) return p;
+              const nextStock =
+                ev.newStock !== undefined ? ev.newStock : Math.max(0, (p.stock || 0) + ev.delta);
+              return { ...p, stock: nextStock, updatedAt: ev.updatedAt };
+            })
+            .filter((p) => p.stock <= p.minStock)
+        );
+      } else if (ev.type === 'updated') {
+        setFetchedCritical((prev) => {
+          const exists = prev.some((p) => p.id === ev.product.id);
+          if (ev.product.stock <= ev.product.minStock) {
+            return exists
+              ? prev.map((p) => (p.id === ev.product.id ? ev.product : p))
+              : [ev.product, ...prev];
+          }
+          return prev.filter((p) => p.id !== ev.product.id);
+        });
+      } else if (ev.type === 'deleted') {
+        setFetchedCritical((prev) => prev.filter((p) => p.id !== ev.productId));
+      }
+    });
+
+    return () => unsub();
+  }, [isOpen, propProducts]);
 
   // All critical products: stock <= minStock
   const allCriticalProducts = useMemo(() => {
-    return products.filter((p) => p.stock <= p.minStock);
-  }, [products]);
+    return fetchedCritical;
+  }, [fetchedCritical]);
 
   // Out of stock count vs low stock count
   const outOfStockCount = useMemo(() => {
@@ -202,7 +247,14 @@ export const LowStockProductsModal: React.FC<LowStockProductsModalProps> = ({
 
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 p-2 sm:p-4 space-y-2">
-          {displayedProducts.length === 0 ? (
+          {loadingCritical && displayedProducts.length === 0 ? (
+            <div className="py-16 text-center space-y-2">
+              <div className="w-8 h-8 border-3 border-orange-500 border-t-transparent rounded-full animate-spin mx-auto" />
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+                Carregando itens em estoque crítico...
+              </p>
+            </div>
+          ) : displayedProducts.length === 0 ? (
             <div className="py-16 text-center space-y-3">
               <div className="w-16 h-16 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
                 <Package className="w-8 h-8 stroke-1.5" />
@@ -242,8 +294,14 @@ export const LowStockProductsModal: React.FC<LowStockProductsModalProps> = ({
                         {p.code}
                       </span>
                       <div className="w-12 h-12 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 overflow-hidden shadow-2xs">
-                        {p.imageUrl ? (
-                          <img src={p.imageUrl} alt={p.name} className="w-full h-full object-cover" />
+                        {hasProductImage(p) ? (
+                          <LazyProductImage
+                            product={p}
+                            variant="thumb"
+                            alt={p.name}
+                            className="w-full h-full object-cover"
+                            iconClassName="w-6 h-6 text-slate-400 stroke-1.5"
+                          />
                         ) : (
                           <Package className="w-6 h-6 text-slate-400 stroke-1.5" />
                         )}

@@ -34,6 +34,7 @@ import {
   updateQuoteStatus,
   deleteQuote,
   getStoreSettings,
+  fetchProductsByIds,
 } from '../services/firestoreService';
 
 interface QuoteModalProps {
@@ -386,9 +387,25 @@ export const QuoteModal: React.FC<QuoteModalProps> = ({
     }
   };
 
-  const handleLoadQuoteIntoCart = (quote: Quote) => {
+  const handleLoadQuoteIntoCart = async (quote: Quote) => {
+    const localMap = new Map<string, Product>();
+    products.forEach((p) => localMap.set(p.id, p));
+
+    const missingIds = quote.items
+      .map((it) => it.productId)
+      .filter((id) => Boolean(id) && !localMap.has(id));
+
+    if (missingIds.length > 0) {
+      try {
+        const fetchedMap = await fetchProductsByIds(missingIds);
+        fetchedMap.forEach((prod, id) => localMap.set(id, prod));
+      } catch (err) {
+        console.warn('Erro ao buscar detalhes de produtos do orçamento:', err);
+      }
+    }
+
     const loadedCartItems: CartItem[] = quote.items.map((it) => {
-      const fullProd = products.find((p) => p.id === it.productId);
+      const fullProd = localMap.get(it.productId);
       const product: Product = fullProd || {
         id: it.productId,
         name: it.productName,

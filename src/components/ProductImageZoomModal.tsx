@@ -1,9 +1,13 @@
 import React, { useEffect } from 'react';
+import { Product } from '../types';
+import { LazyProductImage } from './LazyProductImage';
+import { hasProductImage } from '../services/imageStorageService';
 
 interface ProductImageZoomModalProps {
   isOpen: boolean;
   onClose: () => void;
-  imageUrl: string;
+  imageUrl?: string;
+  product?: Partial<Product> | null;
   productName?: string;
   productCode?: string;
   productPrice?: number;
@@ -17,6 +21,7 @@ export const ProductImageZoomModal: React.FC<ProductImageZoomModalProps> = ({
   isOpen,
   onClose,
   imageUrl,
+  product,
   productName = 'Foto do Produto',
 }) => {
   // Fecha com a tecla ESC
@@ -33,7 +38,8 @@ export const ProductImageZoomModal: React.FC<ProductImageZoomModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  if (!isOpen || !imageUrl) return null;
+  const hasValidProductImg = hasProductImage(product);
+  if (!isOpen || (!imageUrl && !hasValidProductImg)) return null;
 
   return (
     <div
@@ -42,23 +48,31 @@ export const ProductImageZoomModal: React.FC<ProductImageZoomModalProps> = ({
       onClick={onClose}
       title="Clique em qualquer lugar para fechar"
     >
-      {/* 
-        Container da imagem: 
-        Na lista a miniatura mede 40px no mobile (w-10 h-10) e 44px no desktop (w-11 h-11).
-        4 vezes esse tamanho resulta exatamente em 160px no mobile (h-40) e 176px no sm/desktop (h-44),
-        mantendo a proporção natural da foto sem distorcer e cantos arredondados idênticos à referência.
-      */}
+      {/* Carrega versão principal (400x400 WebP) sob demanda ao abrir detalhes/ampliação */}
       <div
         className="relative flex items-center justify-center cursor-pointer animate-in zoom-in-95 duration-150"
         onClick={onClose}
       >
-        <img
-          src={imageUrl}
-          alt={productName}
-          referrerPolicy="no-referrer"
-          className="h-40 sm:h-44 w-auto max-w-[280px] sm:max-w-[320px] object-cover rounded-2xl shadow-2xl ring-1 ring-white/15 drop-shadow-2xl"
-          draggable={false}
-        />
+        {imageUrl ? (
+          <img
+            src={imageUrl}
+            alt={productName || product?.name || 'Produto'}
+            referrerPolicy="no-referrer"
+            className="max-h-[400px] max-w-[320px] sm:max-w-[400px] w-auto h-auto object-contain rounded-2xl shadow-2xl ring-1 ring-white/15 drop-shadow-2xl bg-slate-900/40"
+            draggable={false}
+          />
+        ) : product ? (
+          <LazyProductImage
+            product={product}
+            variant="principal"
+            eager={true}
+            alt={productName || product.name || 'Produto'}
+            wrapperClassName="flex items-center justify-center min-w-[200px] min-h-[200px]"
+            className="max-h-[400px] max-w-[320px] sm:max-w-[400px] w-auto h-auto object-contain rounded-2xl shadow-2xl ring-1 ring-white/15 drop-shadow-2xl bg-slate-900/40"
+            iconClassName="w-16 h-16 text-slate-300"
+            draggable={false}
+          />
+        ) : null}
       </div>
     </div>
   );

@@ -31,6 +31,7 @@ import { CustomerFormModal } from '../components/CustomerFormModal';
 import { CategoryFormModal } from '../components/CategoryFormModal';
 import { UserFormModal } from '../components/UserFormModal';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { ImageMigrationPanel } from '../components/ImageMigrationPanel';
 import {
   clearAllDatabaseData,
   seedInitialDemoData,
@@ -746,6 +747,9 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                 </p>
               </div>
             </div>
+
+            {/* Image Optimization & Safe Batch Migration Panel */}
+            <ImageMigrationPanel />
 
             {/* Clear Database Card */}
             <div className="p-4 bg-red-50/70 border border-red-200 rounded-xl space-y-3">

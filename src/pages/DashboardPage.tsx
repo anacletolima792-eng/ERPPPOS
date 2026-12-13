@@ -1,32 +1,35 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   TrendingUp,
-  ShoppingCart,
-  Receipt,
   AlertTriangle,
   Calendar,
   Layers,
   ArrowUpRight,
   Package,
-  Sparkles,
   Coins,
-  Scale,
   CalendarDays,
   X,
-  Filter,
+  Receipt,
+  Loader2,
 } from 'lucide-react';
 import { Product, Sale } from '../types';
 import {
   formatCurrency,
-  formatDateShort,
   formatDateOnly,
   formatMonthYear,
 } from '../utils/formatters';
 import { useAuth } from '../hooks/useAuth';
 import {
+  fetchDashboardStockMetrics,
+  fetchLowStockSummary,
+  fetchProductsByIds,
+  calculateFullInventoryValuation,
+  subscribeProductMutations,
+  DashboardStockMetrics,
+} from '../services/firestoreService';
+import {
   DateFilterModal,
   DateFilterConfig,
-  DateFilterType,
 } from '../components/DateFilterModal';
 import { DateFilterBar } from '../components/DateFilterBar';
 import { CategorySalesModal } from '../components/CategorySalesModal';
@@ -35,16 +38,16 @@ import { LowStockProductsModal } from '../components/LowStockProductsModal';
 
 interface DashboardPageProps {
   sales: Sale[];
-  products: Product[];
+  products?: Product[];
   onNavigateToInventory?: () => void;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   sales,
-  products,
+  products: propProducts,
   onNavigateToInventory,
 }) => {
-  const { isAdmin } = useAuth();
+  const { isAdmin, companyId } = useAuth();
 
   const getTodayStr = () => {
     const d = new Date();
@@ -71,6 +74,106 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [isCategorySalesOpen, setIsCategorySalesOpen] = useState(false);
   const [isAllSoldProductsOpen, setIsAllSoldProductsOpen] = useState(false);
   const [isLowStockModalOpen, setIsLowStockModalOpen] = useState(false);
+
+  const [stockMetrics, setStockMetrics] = useState<DashboardStockMetrics | null>(null);
+  const [isCalculatingValuation, setIsCalculatingValuation] = useState(false);
+  const [lowStockProducts, setLowStockProducts] = useState<Product[]>([]);
+  const [lowStockHasMore, setLowStockHasMore] = useState(false);
+  const [salesProductsMap, setSalesProductsMap] = useState<Map<string, Product>>(new Map());
+
+  const loadDashboardStockData = useCallback(async () => {
+    if (propProducts && propProducts.length > 0) {
+      setStockMetrics({
+        totalProducts: propProducts.length,
+        totalStockUnits: propProducts.reduce((sum, p) => sum + (p.stock || 0), 0),
+        totalSaleValue: propProducts.reduce((sum, p) => sum + (p.stock || 0) * (p.price || 0), 0),
+        totalCostValue: propProducts.reduce((sum, p) => sum + (p.stock || 0) * (p.costPrice || 0), 0),
+        isPartialEstimate: false,
+      });
+      setLowStockProducts(propProducts.filter((p) => p.stock <= p.minStock));
+      setLowStockHasMore(false);
+      return;
+    }
+
+    try {
+      const [metrics, lowSummary] = await Promise.all([
+        fetchDashboardStockMetrics(),
+        fetchLowStockSummary(150),
+      ]);
+      setStockMetrics(metrics);
+      setLowStockProducts(lowSummary.items);
+      setLowStockHasMore(lowSummary.hasMore);
+    } catch (err) {
+      console.warn('Erro ao carregar métricas de estoque do Dashboard:', err);
+    }
+  }, [propProducts]);
+
+  useEffect(() => {
+    loadDashboardStockData();
+
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsub = subscribeProductMutations(() => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        loadDashboardStockData();
+      }, 300);
+    });
+
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsub();
+    };
+  }, [companyId, loadDashboardStockData]);
+
+  // Enrich product metadata (costPrice / categoryName) only for items present in sales
+  useEffect(() => {
+    if (propProducts && propProducts.length > 0) {
+      const map = new Map<string, Product>();
+      propProducts.forEach((p) => map.set(p.id, p));
+      setSalesProductsMap(map);
+      return;
+    }
+
+    const ids: string[] = [];
+    sales.forEach((s) => {
+      (s.items || []).forEach((it) => {
+        if (it.productId) ids.push(it.productId);
+      });
+    });
+
+    if (ids.length === 0) return;
+    let active = true;
+    fetchProductsByIds(ids).then((resolved) => {
+      if (active) setSalesProductsMap(resolved);
+    });
+    return () => {
+      active = false;
+    };
+  }, [sales, propProducts]);
+
+  const products = useMemo(() => {
+    if (propProducts && propProducts.length > 0) return propProducts;
+    return Array.from(salesProductsMap.values());
+  }, [propProducts, salesProductsMap]);
+
+  const handleCalculateFullValuation = async () => {
+    if (isCalculatingValuation) return;
+    try {
+      setIsCalculatingValuation(true);
+      const val = await calculateFullInventoryValuation();
+      setStockMetrics({
+        totalProducts: val.totalProducts,
+        totalStockUnits: val.totalUnits,
+        totalSaleValue: val.totalSaleValue,
+        totalCostValue: val.totalCostValue,
+        isPartialEstimate: false,
+      });
+    } catch (err) {
+      console.error('Erro ao calcular patrimônio completo:', err);
+    } finally {
+      setIsCalculatingValuation(false);
+    }
+  };
 
   // Filter sales by selected period (excluding canceled sales)
   const filteredSales = useMemo(() => {
@@ -148,11 +251,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const salesCount = filteredSales.length;
 
   const averageTicket = salesCount > 0 ? totalRevenue / salesCount : 0;
-
-  // Low stock products alert count
-  const lowStockProducts = useMemo(() => {
-    return products.filter((p) => p.stock <= p.minStock);
-  }, [products]);
 
   // Payment Methods written breakdown (no chart)
   const paymentMethodsSummary = useMemo(() => {
@@ -298,18 +396,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     return Array.from(catMap.values()).sort((a, b) => b.revenue - a.revenue);
   }, [filteredSales, products]);
 
-  // Totais Gerais de Estoque (Transferidos do Controle de Estoque)
-  const totalStockItems = useMemo(() => {
-    return products.reduce((sum, p) => sum + (p.stock || 0), 0);
-  }, [products]);
-
-  const totalSaleValue = useMemo(() => {
-    return products.reduce((sum, p) => sum + (p.stock || 0) * (p.price || 0), 0);
-  }, [products]);
-
-  const totalCostValue = useMemo(() => {
-    return products.reduce((sum, p) => sum + (p.stock || 0) * (p.costPrice || 0), 0);
-  }, [products]);
+  // Totais Gerais de Estoque obtidos via agregação no servidor (ou lote paginado sob demanda)
+  const totalProductsCount = stockMetrics ? stockMetrics.totalProducts : products.length;
+  const totalStockItems = stockMetrics ? stockMetrics.totalStockUnits : 0;
+  const totalSaleValue = stockMetrics?.totalSaleValue ?? null;
+  const totalCostValue = stockMetrics?.totalCostValue ?? null;
+  const isPartialValuation = Boolean(stockMetrics?.isPartialEstimate);
 
   // Helper to get active period label
   const getPeriodLabel = () => {
@@ -514,7 +606,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
             <div>
               <span className="text-lg sm:text-2xl font-black text-orange-950 dark:text-orange-100 tracking-tight block truncate">
-                {lowStockProducts.length} {lowStockProducts.length === 1 ? 'item' : 'itens'}
+                {lowStockProducts.length}
+                {lowStockHasMore ? '+' : ''} {lowStockProducts.length === 1 && !lowStockHasMore ? 'item' : 'itens'}
               </span>
               <span className="text-[10px] sm:text-xs text-orange-800 dark:text-orange-300 font-bold flex items-center gap-1 mt-0.5 sm:mt-1 truncate">
                 <span>Repor estoque</span>
@@ -787,7 +880,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   Total de Produtos
                 </span>
                 <span className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100 leading-tight block">
-                  {products.length} itens
+                  {totalProductsCount} {totalProductsCount === 1 ? 'item' : 'itens'}
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block">
                   {totalStockItems} unidades em estoque físico
@@ -804,11 +897,23 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">
                   Valor em Estoque
                 </span>
-                <span className="text-xl sm:text-2xl font-black text-blue-600 dark:text-blue-400 leading-tight block">
-                  {formatCurrency(totalSaleValue)}
-                </span>
+                {totalSaleValue !== null ? (
+                  <span className="text-xl sm:text-2xl font-black text-blue-600 dark:text-blue-400 leading-tight block">
+                    {formatCurrency(totalSaleValue)}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleCalculateFullValuation}
+                    disabled={isCalculatingValuation}
+                    className="mt-1 px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {isCalculatingValuation && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{isCalculatingValuation ? 'Calculando...' : 'Calcular Valor Total'}</span>
+                  </button>
+                )}
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block">
-                  Valor total a preço de venda
+                  {isPartialValuation ? 'Catálogo grande • cálculo paginado' : 'Valor total a preço de venda'}
                 </span>
               </div>
               <div className="w-10 h-10 rounded-xl bg-white dark:bg-slate-700/80 text-emerald-600 dark:text-emerald-400 border border-slate-200 dark:border-slate-600 flex items-center justify-center shrink-0 shadow-2xs">
@@ -822,9 +927,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">
                   Custo Total do Estoque
                 </span>
-                <span className="text-xl sm:text-2xl font-black text-slate-800 dark:text-slate-100 leading-tight block">
-                  {isAdmin ? formatCurrency(totalCostValue) : 'Restrito (Admin)'}
-                </span>
+                {!isAdmin ? (
+                  <span className="text-xl sm:text-2xl font-black text-slate-800 dark:text-slate-100 leading-tight block">
+                    Restrito (Admin)
+                  </span>
+                ) : totalCostValue !== null ? (
+                  <span className="text-xl sm:text-2xl font-black text-slate-800 dark:text-slate-100 leading-tight block">
+                    {formatCurrency(totalCostValue)}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleCalculateFullValuation}
+                    disabled={isCalculatingValuation}
+                    className="mt-1 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {isCalculatingValuation && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{isCalculatingValuation ? 'Calculando...' : 'Calcular Custo Total'}</span>
+                  </button>
+                )}
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block">
                   {isAdmin ? 'Custo de aquisição investido' : 'Visível apenas para Administrador'}
                 </span>
@@ -876,7 +997,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       <LowStockProductsModal
         isOpen={isLowStockModalOpen}
         onClose={() => setIsLowStockModalOpen(false)}
-        products={products}
+        products={lowStockProducts}
         onOpenFullInventory={onNavigateToInventory}
       />
     </div>

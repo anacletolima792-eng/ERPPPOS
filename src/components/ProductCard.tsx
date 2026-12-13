@@ -5,6 +5,8 @@ import { formatCurrency } from '../utils/formatters';
 import { useCart } from '../hooks/useCart';
 import { QuantityStepper } from './QuantityStepper';
 import { ProductImageZoomModal } from './ProductImageZoomModal';
+import { LazyProductImage } from './LazyProductImage';
+import { hasProductImage } from '../services/imageStorageService';
 
 interface ProductCardProps {
   product: Product;
@@ -28,8 +30,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelectProdu
     }
   };
 
+  const productHasImg = hasProductImage(product);
+
   const handleImageClick = (e: React.MouseEvent) => {
-    if (product.imageUrl) {
+    if (productHasImg) {
       e.stopPropagation();
       setIsZoomOpen(true);
     }
@@ -64,20 +68,18 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelectProdu
             <div
               onClick={handleImageClick}
               className={`aspect-square bg-slate-100 dark:bg-slate-800 rounded-lg mb-2.5 flex items-center justify-center text-slate-300 dark:text-slate-600 relative overflow-hidden group/img ${
-                product.imageUrl ? 'cursor-zoom-in' : ''
+                productHasImg ? 'cursor-zoom-in' : ''
               }`}
-              title={product.imageUrl ? 'Clique para ampliar a foto' : undefined}
+              title={productHasImg ? 'Clique para ampliar a foto' : undefined}
             >
-              {product.imageUrl ? (
+              {productHasImg ? (
                 <>
-                  <img
-                    src={product.imageUrl}
+                  <LazyProductImage
+                    product={product}
+                    variant="thumb"
                     alt={product.name}
-                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover transition-transform duration-200 group-hover/img:scale-105"
-                    onError={(e) => {
-                      (e.target as HTMLElement).style.display = 'none';
-                    }}
+                    iconClassName="w-8 h-8 text-slate-300 dark:text-slate-600 stroke-[1.5]"
                   />
                   {/* Subtle Zoom Hint on Hover */}
                   <div className="absolute inset-0 bg-black/25 opacity-0 group-hover/img:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
@@ -127,12 +129,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelectProdu
           </div>
         </div>
 
-        {/* Product Image Zoom Modal */}
-        {isZoomOpen && product.imageUrl && (
+        {/* Product Image Zoom Modal (carrega principal 400x400 sob demanda) */}
+        {isZoomOpen && productHasImg && (
           <ProductImageZoomModal
             isOpen={isZoomOpen}
             onClose={() => setIsZoomOpen(false)}
-            imageUrl={product.imageUrl}
+            product={product}
             productName={product.name}
             productCode={product.code}
             productPrice={product.price}
@@ -167,20 +169,18 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelectProdu
             <div
               onClick={handleImageClick}
               className={`w-10 h-10 sm:w-11 sm:h-11 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 overflow-hidden relative group/img ${
-                product.imageUrl ? 'cursor-zoom-in hover:ring-2 hover:ring-blue-400' : ''
+                productHasImg ? 'cursor-zoom-in hover:ring-2 hover:ring-blue-400' : ''
               }`}
-              title={product.imageUrl ? 'Clique para ampliar a foto' : undefined}
+              title={productHasImg ? 'Clique para ampliar a foto' : undefined}
             >
-              {product.imageUrl ? (
+              {productHasImg ? (
                 <>
-                  <img
-                    src={product.imageUrl}
+                  <LazyProductImage
+                    product={product}
+                    variant="thumb"
                     alt={product.name}
-                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover transition-transform duration-200 group-hover/img:scale-110"
-                    onError={(e) => {
-                      (e.target as HTMLElement).style.display = 'none';
-                    }}
+                    iconClassName="w-5 h-5 text-slate-400 dark:text-slate-500 stroke-[1.5]"
                   />
                   {/* Subtle zoom hint overlay on hover */}
                   <div className="absolute inset-0 bg-black/30 opacity-0 group-hover/img:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
@@ -251,12 +251,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelectProdu
         </div>
       </div>
 
-      {/* Product Image Zoom Modal */}
-      {isZoomOpen && product.imageUrl && (
+      {/* Product Image Zoom Modal (carrega principal 400x400 sob demanda) */}
+      {isZoomOpen && productHasImg && (
         <ProductImageZoomModal
           isOpen={isZoomOpen}
           onClose={() => setIsZoomOpen(false)}
-          imageUrl={product.imageUrl}
+          product={product}
           productName={product.name}
           productCode={product.code}
           productPrice={product.price}

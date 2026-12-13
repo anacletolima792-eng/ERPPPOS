@@ -4,24 +4,143 @@ import {
   getDocs,
   getDoc,
   setDoc,
-  addDoc,
   updateDoc,
   deleteDoc,
   query,
   where,
   orderBy,
+  limit,
+  startAfter,
+  documentId,
   onSnapshot,
   writeBatch,
   increment,
+  runTransaction,
+  getCountFromServer,
+  getAggregateFromServer,
+  sum,
+  count,
+  QueryDocumentSnapshot,
+  DocumentData,
+  QueryConstraint,
 } from 'firebase/firestore';
-import { db } from './firebase';
-import { Product, Category, Customer, Sale, Quote, QuoteStatus, UserProfile, StoreSettings, CartItem, PaymentMethod } from '../types';
+import { db, auth } from './firebase';
+import {
+  Product,
+  Category,
+  Customer,
+  Sale,
+  Quote,
+  QuoteStatus,
+  UserProfile,
+  StoreSettings,
+  CartItem,
+  PaymentMethod,
+} from '../types';
 import { safeStorage } from '../utils/storage';
+import { formatTitleCase } from '../utils/formatters';
+import { filterProductsSemantically, parseSearchQuery } from '../utils/semanticSearch';
+import { deleteStorageFilesIfUnused } from './imageStorageService';
+
+// ==================== STRUCTURED ERROR HANDLING ====================
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function logFirestoreError(error: unknown, operationType: OperationType, path: string | null): FirestoreErrorInfo {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.warn('Firestore Error:', JSON.stringify(errInfo));
+  return errInfo;
+}
+
+const isMissingIndexError = (err: any): boolean => {
+  const code = err?.code || '';
+  const msg = (err?.message || '').toLowerCase();
+  return code === 'failed-precondition' || msg.includes('requires an index') || msg.includes('index');
+};
 
 // ==================== STORAGE KEYS & EVENT SYSTEM ====================
-let currentTenantId: string = typeof window !== 'undefined' ? (safeStorage.getItem('pdv_current_tenant_id') || '') : '';
+let currentTenantId: string =
+  typeof window !== 'undefined' ? safeStorage.getItem('pdv_current_tenant_id') || '' : '';
+
+const MAX_LOCAL_STORAGE_PRODUCTS = 250;
+
+// In-memory product cache keyed by product.id for the active tenant (avoids localStorage quota limits)
+const productMemoryCache = new Map<string, Product>();
+const categoryCountCache = new Map<string, { count: number; ts: number }>();
+const CATEGORY_COUNT_TTL_MS = 45_000;
+
+export type ProductMutationEvent =
+  | { type: 'created'; product: Product }
+  | { type: 'updated'; product: Product }
+  | { type: 'deleted'; productId: string }
+  | { type: 'stock_adjusted'; productId: string; delta: number; newStock?: number; updatedAt: string }
+  | { type: 'cleared' };
+
+type ProductMutationListener = (event: ProductMutationEvent) => void;
+const productMutationListeners = new Set<ProductMutationListener>();
+
+export const subscribeProductMutations = (listener: ProductMutationListener): (() => void) => {
+  productMutationListeners.add(listener);
+  return () => {
+    productMutationListeners.delete(listener);
+  };
+};
+
+const emitProductMutation = (event: ProductMutationEvent) => {
+  categoryCountCache.clear();
+  productMutationListeners.forEach((listener) => {
+    try {
+      listener(event);
+    } catch (err) {
+      console.warn('Erro em listener de mutação de produto:', err);
+    }
+  });
+};
 
 export const setTenantId = (tenantId: string) => {
+  if (currentTenantId !== tenantId) {
+    productMemoryCache.clear();
+    categoryCountCache.clear();
+  }
   currentTenantId = tenantId;
   if (typeof window !== 'undefined') {
     if (tenantId) {
@@ -40,6 +159,10 @@ export const getScopedKey = (baseKey: string): string => {
     return `erp_pdv_${currentTenantId}_${baseKey}`;
   }
   return `erp_pdv_${baseKey}`;
+};
+
+export const getTenantPath = (subcol: string): string => {
+  return currentTenantId ? `companies/${currentTenantId}/${subcol}` : subcol;
 };
 
 export const getTenantCollection = (subcol: string) => {
@@ -99,6 +222,13 @@ export const getStoredData = <T>(key: string, fallback: T): T => {
 export const setStoredData = <T>(key: string, data: T): void => {
   if (typeof window === 'undefined') return;
   try {
+    // Guard against storing massive catalogs in localStorage (exceeds 5MB quota & blocks UI)
+    if (key.endsWith(`_${STORAGE_KEYS.PRODUCTS}`) && Array.isArray(data) && data.length > MAX_LOCAL_STORAGE_PRODUCTS) {
+      const compactSlice = data.slice(0, MAX_LOCAL_STORAGE_PRODUCTS);
+      safeStorage.setItem(key, JSON.stringify(compactSlice));
+      notifyLocalDataChange(key, data);
+      return;
+    }
     safeStorage.setItem(key, JSON.stringify(data));
     notifyLocalDataChange(key, data);
   } catch (err) {
@@ -126,7 +256,6 @@ if (typeof window !== 'undefined') {
 
 // ==================== INITIAL CLEAN DATA ====================
 export const DEFAULT_CATEGORIES: Category[] = [];
-
 export const DEFAULT_PRODUCTS: Product[] = [];
 
 export const DEFAULT_CUSTOMERS: Customer[] = [
@@ -175,18 +304,50 @@ export const normalizeProduct = (p: any, fallbackIndex = 0): Product => ({
   categoryName: p.categoryName || '',
   price: typeof p.price === 'number' ? p.price : Number(p.price) || 0,
   costPrice: typeof p.costPrice === 'number' ? p.costPrice : Number(p.costPrice) || 0,
-  stock: typeof p.stock === 'number' ? p.stock : (p.stock !== undefined && p.stock !== null && !isNaN(Number(p.stock)) && p.stock !== '' ? Number(p.stock) : 0),
-  minStock: typeof p.minStock === 'number' ? p.minStock : (p.minStock !== undefined && p.minStock !== null && !isNaN(Number(p.minStock)) && p.minStock !== '' ? Number(p.minStock) : 0),
+  stock:
+    typeof p.stock === 'number'
+      ? p.stock
+      : p.stock !== undefined && p.stock !== null && !isNaN(Number(p.stock)) && p.stock !== ''
+      ? Number(p.stock)
+      : 0,
+  minStock:
+    typeof p.minStock === 'number'
+      ? p.minStock
+      : p.minStock !== undefined && p.minStock !== null && !isNaN(Number(p.minStock)) && p.minStock !== ''
+      ? Number(p.minStock)
+      : 0,
   unit: p.unit || 'UN',
   imageUrl: p.imageUrl || '',
+  imageStoragePath: p.imageStoragePath || '',
+  thumbnailStoragePath: p.thumbnailStoragePath || '',
+  imageUpdatedAt: p.imageUpdatedAt || '',
   createdAt: p.createdAt || new Date().toISOString(),
   updatedAt: p.updatedAt || new Date().toISOString(),
 });
 
+const cacheProduct = (p: Product, force = false): Product => {
+  const existing = productMemoryCache.get(p.id);
+  if (!force && existing && existing.updatedAt && p.updatedAt && existing.updatedAt > p.updatedAt) {
+    return existing;
+  }
+  productMemoryCache.set(p.id, p);
+  return p;
+};
+
+const cacheProductsList = (items: Product[]): Product[] => {
+  return items.map((p) => cacheProduct(p));
+};
+
+export const getCachedProduct = (id: string): Product | undefined => {
+  return productMemoryCache.get(id);
+};
+
 export const getStoredProducts = (): Product[] => {
   const list = getStoredData(getScopedKey(STORAGE_KEYS.PRODUCTS), DEFAULT_PRODUCTS);
-  return (Array.isArray(list) ? list : []).map((p, idx) => normalizeProduct(p, idx));
+  const normalized = (Array.isArray(list) ? list : []).map((p, idx) => normalizeProduct(p, idx));
+  return cacheProductsList(normalized);
 };
+
 export const getStoredCategories = (): Category[] => {
   const list = getStoredData(getScopedKey(STORAGE_KEYS.CATEGORIES), DEFAULT_CATEGORIES);
   return Array.isArray(list) ? list : [];
@@ -207,7 +368,8 @@ export const getStoredUsers = (): UserProfile[] => {
   const list = getStoredData(getScopedKey(STORAGE_KEYS.USERS), DEFAULT_USERS);
   return Array.isArray(list) ? list : DEFAULT_USERS;
 };
-export const getStoredSettings = (): StoreSettings => getStoredData(getScopedKey(STORAGE_KEYS.SETTINGS), DEFAULT_STORE_SETTINGS);
+export const getStoredSettings = (): StoreSettings =>
+  getStoredData(getScopedKey(STORAGE_KEYS.SETTINGS), DEFAULT_STORE_SETTINGS);
 
 // Helper to clean objects for Firestore
 export const cleanFirestoreData = (obj: any): any => {
@@ -228,130 +390,1058 @@ export const cleanFirestoreData = (obj: any): any => {
   return result;
 };
 
-// ==================== PRODUCTS ====================
-export const subscribeProducts = (callback: (products: Product[]) => void) => {
-  // Immediately provide cached data for 0ms initial render
-  const initial = getStoredProducts();
-  callback(initial);
+// ==================== PAGINATED & OPTIMIZED PRODUCT QUERIES ====================
+export interface ProductsPageParams {
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData> | null;
+  localOffset?: number;
+  categoryId?: string;
+  searchTerm?: string;
+  lowStockOnly?: boolean;
+}
 
+export interface ProductsPageResult {
+  items: Product[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  nextLocalOffset: number;
+  hasMore: boolean;
+  source: 'firestore' | 'local';
+}
+
+const buildNameSearchVariants = (raw: string): string[] => {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const title = formatTitleCase(trimmed);
+  const sentence = trimmed.charAt(0).toUpperCase() + trimmed.slice(1).toLowerCase();
+  const upper = trimmed.toUpperCase();
+  const lower = trimmed.toLowerCase();
+
+  return Array.from(new Set([trimmed, title, sentence, upper, lower])).filter(Boolean);
+};
+
+const buildCodeSearchVariants = (raw: string): string[] => {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const withoutHash = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  const withHash = `#${withoutHash}`;
+  return Array.from(new Set([trimmed, withHash, withoutHash, withHash.toUpperCase(), withoutHash.toUpperCase()])).filter(Boolean);
+};
+
+const runBoundedProductQueryWithCategoryFallback = async (
+  buildConstraints: (includeCategory: boolean) => QueryConstraint[],
+  categoryId: string,
+  pageSize: number
+): Promise<{ docs: QueryDocumentSnapshot<DocumentData>[]; rawDocsCount: number }> => {
   const productsRef = getTenantCollection('products');
-  const q = query(productsRef, orderBy('name', 'asc'));
+  const hasCategory = Boolean(categoryId && categoryId !== 'all');
 
-  const unsubFirestore = onSnapshot(
-    q,
-    (snapshot) => {
-      if (!snapshot.empty) {
-        const firestoreProducts: Product[] = [];
-        let idx = 0;
-        snapshot.forEach((docSnap) => {
-          firestoreProducts.push(normalizeProduct({ id: docSnap.id, ...docSnap.data() }, idx++));
-        });
-        setStoredData(getScopedKey(STORAGE_KEYS.PRODUCTS), firestoreProducts);
-        callback(firestoreProducts);
-      } else {
-        // Empty tenant or reset - start with 0 products
-        setStoredData(getScopedKey(STORAGE_KEYS.PRODUCTS), []);
-        callback([]);
-      }
-    },
-    (error) => {
-      console.warn('Aviso ao escutar produtos no Firestore (usando cache local):', error);
-      callback(getStoredProducts());
+  try {
+    const q = query(productsRef, ...buildConstraints(hasCategory));
+    const snap = await getDocs(q);
+    return { docs: snap.docs, rawDocsCount: snap.docs.length };
+  } catch (err: any) {
+    if (hasCategory && isMissingIndexError(err)) {
+      console.warn(
+        '[Firestore] Índice composto com categoryId ainda não criado. Aplicando fallback temporário:',
+        err?.message
+      );
+      const qFallback = query(productsRef, ...buildConstraints(false));
+      const snap = await getDocs(qFallback);
+      const filteredDocs = snap.docs.filter((d) => d.data()?.categoryId === categoryId);
+      return { docs: filteredDocs.slice(0, pageSize + 1), rawDocsCount: snap.docs.length };
     }
-  );
+    throw err;
+  }
+};
 
-  const localHandler = (e: any) => {
-    if (e.detail?.key === getScopedKey(STORAGE_KEYS.PRODUCTS)) {
-      callback(e.detail.data);
+/**
+ * Fetches a single page (default 50) of products from Firestore using deterministic cursors (startAfter + limit).
+ * Falls back cleanly to localStorage only when offline/demo and Firestore has no records.
+ */
+export const fetchProductsPage = async ({
+  pageSize = 50,
+  cursor = null,
+  localOffset = 0,
+  categoryId = 'all',
+  searchTerm = '',
+  lowStockOnly = false,
+}: ProductsPageParams = {}): Promise<ProductsPageResult> => {
+  const trimmedSearch = searchTerm.trim();
+  const productsRef = getTenantCollection('products');
+
+  // Helper for local/offline paginated fallback
+  const serveLocalFallback = (): ProductsPageResult => {
+    let list = getStoredProducts();
+    if (trimmedSearch) {
+      list = filterProductsSemantically(list, trimmedSearch);
     }
+    if (categoryId && categoryId !== 'all') {
+      list = list.filter((p) => p.categoryId === categoryId);
+    }
+    if (lowStockOnly) {
+      list = list.filter((p) => p.stock <= p.minStock);
+    }
+    list = [...list].sort((a, b) => {
+      const cmp = (a.name || '').localeCompare(b.name || '', 'pt-BR');
+      return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+    });
+    const slice = list.slice(localOffset, localOffset + pageSize);
+    const hasMore = localOffset + pageSize < list.length;
+    cacheProductsList(slice);
+    return {
+      items: slice,
+      lastDoc: null,
+      nextLocalOffset: localOffset + slice.length,
+      hasMore,
+      source: 'local',
+    };
   };
-  window.addEventListener('pdv_local_sync_event', localHandler);
+
+  try {
+    // 1. SEARCH MODE (Name, Internal Code, Barcode, or Semantic Price Filter)
+    if (trimmedSearch) {
+      const parsedSemantic = parseSearchQuery(trimmedSearch);
+      const resultMap = new Map<string, { product: Product; docSnap?: QueryDocumentSnapshot<DocumentData> }>();
+
+      // If paginating subsequent pages of a search result using Firestore cursor
+      if (cursor) {
+        const primaryVariant = buildNameSearchVariants(trimmedSearch)[0] || trimmedSearch;
+        const { docs } = await runBoundedProductQueryWithCategoryFallback(
+          (withCat) => {
+            const c: QueryConstraint[] = [];
+            if (withCat) c.push(where('categoryId', '==', categoryId));
+            c.push(
+              where('name', '>=', primaryVariant),
+              where('name', '<=', primaryVariant + '\uf8ff'),
+              orderBy('name', 'asc'),
+              orderBy(documentId(), 'asc'),
+              startAfter(cursor),
+              limit(pageSize + 1)
+            );
+            return c;
+          },
+          categoryId,
+          pageSize
+        );
+
+        const hasMore = docs.length > pageSize;
+        const pageDocs = docs.slice(0, pageSize);
+        let items = pageDocs.map((d, idx) => normalizeProduct({ id: d.id, ...d.data() }, idx));
+        if (lowStockOnly) {
+          items = items.filter((p) => p.stock <= p.minStock);
+        }
+        cacheProductsList(items);
+        return {
+          items,
+          lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+          nextLocalOffset: 0,
+          hasMore,
+          source: 'firestore',
+        };
+      }
+
+      // Page 1 of search: query name variants, code variants, and barcode in parallel (strictly bounded)
+      const queryPromises: Array<Promise<{ type: string; docs: QueryDocumentSnapshot<DocumentData>[] }>> = [];
+
+      // 1a. Semantic price queries if detected (e.g. "> 50" or "< 100")
+      if (parsedSemantic.minAmount !== undefined || parsedSemantic.maxAmount !== undefined) {
+        queryPromises.push(
+          runBoundedProductQueryWithCategoryFallback(
+            (withCat) => {
+              const c: QueryConstraint[] = [];
+              if (withCat) c.push(where('categoryId', '==', categoryId));
+              if (parsedSemantic.minAmount !== undefined) c.push(where('price', '>=', parsedSemantic.minAmount));
+              if (parsedSemantic.maxAmount !== undefined) c.push(where('price', '<=', parsedSemantic.maxAmount));
+              c.push(orderBy('price', 'asc'), orderBy(documentId(), 'asc'), limit(pageSize + 1));
+              return c;
+            },
+            categoryId,
+            pageSize
+          ).then((r) => ({ type: 'price', docs: r.docs }))
+        );
+      }
+
+      const tokenQuery = parsedSemantic.residualTokens.join(' ').trim() || trimmedSearch;
+
+      // 1b. Exact Barcode match
+      queryPromises.push(
+        getDocs(
+          query(
+            productsRef,
+            ...(categoryId !== 'all' ? [where('categoryId', '==', categoryId)] : []),
+            where('barcode', '==', tokenQuery),
+            limit(10)
+          )
+        )
+          .catch(() => getDocs(query(productsRef, where('barcode', '==', tokenQuery), limit(10))))
+          .then((snap) => ({ type: 'barcode_exact', docs: snap.docs }))
+      );
+
+      // 1c. Barcode prefix range match (when numeric or >= 3 chars)
+      if (/^[0-9A-Za-z-]+$/.test(tokenQuery) && tokenQuery.length >= 2) {
+        queryPromises.push(
+          runBoundedProductQueryWithCategoryFallback(
+            (withCat) => {
+              const c: QueryConstraint[] = [];
+              if (withCat) c.push(where('categoryId', '==', categoryId));
+              c.push(
+                where('barcode', '>=', tokenQuery),
+                where('barcode', '<=', tokenQuery + '\uf8ff'),
+                orderBy('barcode', 'asc'),
+                orderBy(documentId(), 'asc'),
+                limit(pageSize)
+              );
+              return c;
+            },
+            categoryId,
+            pageSize
+          )
+            .catch(() => ({ docs: [] as QueryDocumentSnapshot<DocumentData>[] }))
+            .then((r) => ({ type: 'barcode_prefix', docs: r.docs }))
+        );
+      }
+
+      // 1d. Internal Code (`code`) prefix/exact queries
+      const codeVariants = buildCodeSearchVariants(tokenQuery);
+      for (const codeVar of codeVariants.slice(0, 2)) {
+        queryPromises.push(
+          runBoundedProductQueryWithCategoryFallback(
+            (withCat) => {
+              const c: QueryConstraint[] = [];
+              if (withCat) c.push(where('categoryId', '==', categoryId));
+              c.push(
+                where('code', '>=', codeVar),
+                where('code', '<=', codeVar + '\uf8ff'),
+                orderBy('code', 'asc'),
+                orderBy(documentId(), 'asc'),
+                limit(pageSize)
+              );
+              return c;
+            },
+            categoryId,
+            pageSize
+          )
+            .catch(() => ({ docs: [] as QueryDocumentSnapshot<DocumentData>[] }))
+            .then((r) => ({ type: 'code', docs: r.docs }))
+        );
+      }
+
+      // 1e. Name prefix queries (TitleCase, exact typed, sentence, uppercase, lowercase)
+      const nameVariants = buildNameSearchVariants(tokenQuery);
+      let primaryNameDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+      for (let i = 0; i < nameVariants.length; i++) {
+        const nameVar = nameVariants[i];
+        queryPromises.push(
+          runBoundedProductQueryWithCategoryFallback(
+            (withCat) => {
+              const c: QueryConstraint[] = [];
+              if (withCat) c.push(where('categoryId', '==', categoryId));
+              c.push(
+                where('name', '>=', nameVar),
+                where('name', '<=', nameVar + '\uf8ff'),
+                orderBy('name', 'asc'),
+                orderBy(documentId(), 'asc'),
+                limit(pageSize + 1)
+              );
+              return c;
+            },
+            categoryId,
+            pageSize
+          )
+            .catch(() => ({ docs: [] as QueryDocumentSnapshot<DocumentData>[] }))
+            .then((r) => {
+              if (i === 0) primaryNameDocs = r.docs;
+              return { type: 'name', docs: r.docs };
+            })
+        );
+      }
+
+      const queryResults = await Promise.all(queryPromises);
+
+      queryResults.forEach(({ docs }) => {
+        docs.forEach((docSnap) => {
+          if (!resultMap.has(docSnap.id)) {
+            const prod = normalizeProduct({ id: docSnap.id, ...docSnap.data() });
+            resultMap.set(docSnap.id, { product: prod, docSnap });
+          }
+        });
+      });
+
+      // Also check already-cached products in memory (0 extra reads) for partial/middle-word/fuzzy hits
+      if (productMemoryCache.size > 0) {
+        const cachedMatches = filterProductsSemantically(Array.from(productMemoryCache.values()), trimmedSearch);
+        cachedMatches.forEach((prod) => {
+          if (!resultMap.has(prod.id)) {
+            resultMap.set(prod.id, { product: prod });
+          }
+        });
+      }
+
+      // If Firestore had nothing AND local storage has items (pure offline/demo fallback)
+      if (resultMap.size === 0 && getStoredProducts().length > 0) {
+        return serveLocalFallback();
+      }
+
+      let items = Array.from(resultMap.values()).map((entry) => entry.product);
+
+      // Apply category & lowStock & semantic price post-filters to keep all active filters intact
+      if (categoryId && categoryId !== 'all') {
+        items = items.filter((p) => p.categoryId === categoryId);
+      }
+      if (lowStockOnly) {
+        items = items.filter((p) => p.stock <= p.minStock);
+      }
+      if (parsedSemantic.minAmount !== undefined) {
+        items = items.filter((p) => p.price >= parsedSemantic.minAmount!);
+      }
+      if (parsedSemantic.maxAmount !== undefined) {
+        items = items.filter((p) => p.price <= parsedSemantic.maxAmount!);
+      }
+
+      items.sort((a, b) => {
+        const cmp = (a.name || '').localeCompare(b.name || '', 'pt-BR');
+        return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+      });
+
+      const hasMorePrimary = primaryNameDocs.length > pageSize;
+      const sliced = cacheProductsList(items.slice(0, pageSize));
+
+      const lastPrimarySnap =
+        hasMorePrimary && primaryNameDocs.length >= pageSize ? primaryNameDocs[pageSize - 1] : null;
+
+      return {
+        items: sliced,
+        lastDoc: lastPrimarySnap,
+        nextLocalOffset: 0,
+        hasMore: hasMorePrimary || items.length > pageSize,
+        source: 'firestore',
+      };
+    }
+
+    // 2. LOW STOCK ONLY MODE (Paginated scan ordered by stock ascending)
+    if (lowStockOnly) {
+      const collected: Product[] = [];
+      let scanCursor = cursor;
+      let lastScannedSnap: QueryDocumentSnapshot<DocumentData> | null = null;
+      let exhausted = false;
+      const MAX_BATCHES = 5;
+
+      for (let b = 0; b < MAX_BATCHES; b++) {
+        const batchSize = Math.max(pageSize * 2, 100);
+        const { docs } = await runBoundedProductQueryWithCategoryFallback(
+          (withCat) => {
+            const c: QueryConstraint[] = [];
+            if (withCat) c.push(where('categoryId', '==', categoryId));
+            c.push(
+              orderBy('stock', 'asc'),
+              orderBy(documentId(), 'asc'),
+              ...(scanCursor ? [startAfter(scanCursor)] : []),
+              limit(batchSize)
+            );
+            return c;
+          },
+          categoryId,
+          batchSize
+        );
+
+        if (docs.length === 0) {
+          exhausted = true;
+          break;
+        }
+
+        for (let i = 0; i < docs.length; i++) {
+          const d = docs[i];
+          const prod = normalizeProduct({ id: d.id, ...d.data() }, i);
+          if (categoryId !== 'all' && prod.categoryId !== categoryId) continue;
+
+          if (prod.stock <= prod.minStock) {
+            collected.push(prod);
+            lastScannedSnap = d;
+            if (collected.length >= pageSize + 1) break;
+          } else {
+            lastScannedSnap = d;
+          }
+        }
+
+        if (collected.length >= pageSize + 1) break;
+        if (docs.length < batchSize) {
+          exhausted = true;
+          break;
+        }
+        scanCursor = docs[docs.length - 1];
+      }
+
+      if (collected.length === 0 && !cursor && getStoredProducts().length > 0) {
+        return serveLocalFallback();
+      }
+
+      const hasMore = !exhausted && collected.length > pageSize;
+      const pageItems = cacheProductsList(collected.slice(0, pageSize));
+
+      return {
+        items: pageItems,
+        lastDoc: lastScannedSnap,
+        nextLocalOffset: 0,
+        hasMore,
+        source: 'firestore',
+      };
+    }
+
+    // 3. STANDARD DETERMINISTIC PAGINATED BROWSE (limit 50 + startAfter)
+    const { docs } = await runBoundedProductQueryWithCategoryFallback(
+      (withCat) => {
+        const c: QueryConstraint[] = [];
+        if (withCat) c.push(where('categoryId', '==', categoryId));
+        c.push(
+          orderBy('name', 'asc'),
+          orderBy(documentId(), 'asc'),
+          ...(cursor ? [startAfter(cursor)] : []),
+          limit(pageSize + 1)
+        );
+        return c;
+      },
+      categoryId,
+      pageSize
+    );
+
+    // If Firestore returned 0 docs on page 1 AND local storage has fallback items (demo/offline)
+    if (docs.length === 0 && !cursor && getStoredProducts().length > 0) {
+      return serveLocalFallback();
+    }
+
+    const hasMore = docs.length > pageSize;
+    const pageDocs = docs.slice(0, pageSize);
+    const items = cacheProductsList(
+      pageDocs.map((d, idx) => normalizeProduct({ id: d.id, ...d.data() }, idx))
+    );
+
+    return {
+      items,
+      lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+      nextLocalOffset: 0,
+      hasMore,
+      source: 'firestore',
+    };
+  } catch (err) {
+    logFirestoreError(err, OperationType.LIST, getTenantPath('products'));
+    return serveLocalFallback();
+  }
+};
+
+/**
+ * Direct O(1) Firestore lookup by exact barcode or internal code (works across 50,000+ products
+ * even when the target product is not in the currently displayed 50-item page).
+ */
+export const lookupProductByBarcodeOrCode = async (rawCode: string): Promise<Product | null> => {
+  const clean = rawCode.trim();
+  if (!clean) return null;
+  const cleanLower = clean.toLowerCase();
+
+  // 1. Check in-memory cache first (0ms, 0 reads)
+  for (const cached of productMemoryCache.values()) {
+    const b = (cached.barcode || '').trim().toLowerCase();
+    const c = (cached.code || '').trim().toLowerCase();
+    if (b === cleanLower || c === cleanLower || c === `#${cleanLower}` || `#${c}` === cleanLower) {
+      return cached;
+    }
+  }
+
+  // 2. Query Firestore directly (bounded limit(1) per field)
+  try {
+    const productsRef = getTenantCollection('products');
+    const codeWithHash = clean.startsWith('#') ? clean : `#${clean}`;
+    const codeWithoutHash = clean.startsWith('#') ? clean.slice(1) : clean;
+
+    const queries = [
+      getDocs(query(productsRef, where('barcode', '==', clean), limit(1))),
+      getDocs(query(productsRef, where('code', '==', clean), limit(1))),
+      getDocs(query(productsRef, where('code', '==', codeWithHash), limit(1))),
+      getDocs(query(productsRef, where('code', '==', codeWithoutHash), limit(1))),
+    ];
+
+    const snaps = await Promise.all(queries);
+    for (const snap of snaps) {
+      if (!snap.empty) {
+        const d = snap.docs[0];
+        const prod = normalizeProduct({ id: d.id, ...d.data() });
+        cacheProduct(prod);
+        return prod;
+      }
+    }
+  } catch (err) {
+    logFirestoreError(err, OperationType.GET, getTenantPath('products'));
+  }
+
+  // 3. Fallback to small local cache if offline/demo
+  const localMatch = getStoredProducts().find((p) => {
+    const b = (p.barcode || '').trim().toLowerCase();
+    const c = (p.code || '').trim().toLowerCase();
+    return b === cleanLower || c === cleanLower || c === `#${cleanLower}` || `#${c}` === cleanLower;
+  });
+
+  return localMatch || null;
+};
+
+/**
+ * Fetches exact total product count using Firestore aggregation (getCountFromServer)
+ * without downloading product documents.
+ */
+export const fetchProductsCount = async (categoryId = 'all'): Promise<number> => {
+  try {
+    const productsRef = getTenantCollection('products');
+    const q =
+      categoryId && categoryId !== 'all'
+        ? query(productsRef, where('categoryId', '==', categoryId))
+        : productsRef;
+    const snap = await getCountFromServer(q);
+    const serverCount = snap.data().count;
+    if (serverCount > 0) return serverCount;
+
+    const local = getStoredProducts();
+    if (local.length > 0) {
+      return categoryId !== 'all' ? local.filter((p) => p.categoryId === categoryId).length : local.length;
+    }
+    return 0;
+  } catch (err) {
+    const local = getStoredProducts();
+    return categoryId !== 'all' ? local.filter((p) => p.categoryId === categoryId).length : local.length;
+  }
+};
+
+/**
+ * Fetches server counts per category in parallel (with short TTL cache) for CategoryDropdown.
+ */
+export const fetchCategoryProductCounts = async (
+  categoryIds: string[]
+): Promise<Record<string, number>> => {
+  const counts: Record<string, number> = {};
+  const now = Date.now();
+  const toFetch: string[] = [];
+
+  for (const cid of categoryIds) {
+    const cacheKey = `${currentTenantId}:${cid}`;
+    const cached = categoryCountCache.get(cacheKey);
+    if (cached && now - cached.ts < CATEGORY_COUNT_TTL_MS) {
+      counts[cid] = cached.count;
+    } else {
+      toFetch.push(cid);
+    }
+  }
+
+  if (toFetch.length === 0) return counts;
+
+  try {
+    const productsRef = getTenantCollection('products');
+    await Promise.all(
+      toFetch.map(async (cid) => {
+        try {
+          const snap = await getCountFromServer(query(productsRef, where('categoryId', '==', cid)));
+          const val = snap.data().count;
+          counts[cid] = val;
+          categoryCountCache.set(`${currentTenantId}:${cid}`, { count: val, ts: now });
+        } catch {
+          counts[cid] = 0;
+        }
+      })
+    );
+  } catch {
+    // fallback if offline
+    const local = getStoredProducts();
+    toFetch.forEach((cid) => {
+      counts[cid] = local.filter((p) => p.categoryId === cid).length;
+    });
+  }
+
+  return counts;
+};
+
+/**
+ * Fetches critical / low-stock products count and bounded preview list ordered by stock ascending.
+ */
+export const fetchLowStockSummary = async (
+  maxScan = 150
+): Promise<{ items: Product[]; hasMore: boolean; outOfStockCount: number }> => {
+  try {
+    const productsRef = getTenantCollection('products');
+    const [outSnap, lowestSnap] = await Promise.all([
+      getCountFromServer(query(productsRef, where('stock', '<=', 0))).catch(() => null),
+      getDocs(query(productsRef, orderBy('stock', 'asc'), orderBy(documentId(), 'asc'), limit(maxScan))),
+    ]);
+
+    if (lowestSnap.empty && getStoredProducts().length > 0) {
+      const localCritical = getStoredProducts().filter((p) => p.stock <= p.minStock);
+      return {
+        items: localCritical.slice(0, maxScan),
+        hasMore: localCritical.length > maxScan,
+        outOfStockCount: localCritical.filter((p) => p.stock <= 0).length,
+      };
+    }
+
+    const lowItems: Product[] = [];
+    lowestSnap.docs.forEach((d, idx) => {
+      const prod = cacheProduct(normalizeProduct({ id: d.id, ...d.data() }, idx));
+      if (prod.stock <= prod.minStock) {
+        lowItems.push(prod);
+      }
+    });
+
+    const outOfStockCount = outSnap ? outSnap.data().count : lowItems.filter((p) => p.stock <= 0).length;
+    return {
+      items: lowItems,
+      hasMore: lowestSnap.docs.length >= maxScan,
+      outOfStockCount,
+    };
+  } catch (err) {
+    const localCritical = getStoredProducts().filter((p) => p.stock <= p.minStock);
+    return {
+      items: localCritical.slice(0, maxScan),
+      hasMore: false,
+      outOfStockCount: localCritical.filter((p) => p.stock <= 0).length,
+    };
+  }
+};
+
+export interface DashboardStockMetrics {
+  totalProducts: number;
+  totalStockUnits: number;
+  totalSaleValue: number | null;
+  totalCostValue: number | null;
+  isPartialEstimate: boolean;
+}
+
+/**
+ * Fetches Dashboard stock summary using Firestore server-side aggregations (count + sum('stock')).
+ * For catalogs <= 500 items, computes exact valuation; for huge catalogs (1,000–50,000+),
+ * avoids downloading the full collection at boot and allows optional chunked valuation.
+ */
+export const fetchDashboardStockMetrics = async (): Promise<DashboardStockMetrics> => {
+  try {
+    const productsRef = getTenantCollection('products');
+    const aggSnap = await getAggregateFromServer(productsRef, {
+      totalProducts: count(),
+      totalUnits: sum('stock'),
+    });
+
+    const totalProducts = aggSnap.data().totalProducts || 0;
+    const totalStockUnits = aggSnap.data().totalUnits || 0;
+
+    if (totalProducts === 0 && getStoredProducts().length > 0) {
+      const local = getStoredProducts();
+      return {
+        totalProducts: local.length,
+        totalStockUnits: local.reduce((s, p) => s + (p.stock || 0), 0),
+        totalSaleValue: local.reduce((s, p) => s + (p.stock || 0) * (p.price || 0), 0),
+        totalCostValue: local.reduce((s, p) => s + (p.stock || 0) * (p.costPrice || 0), 0),
+        isPartialEstimate: false,
+      };
+    }
+
+    if (totalProducts === 0) {
+      return {
+        totalProducts: 0,
+        totalStockUnits: 0,
+        totalSaleValue: 0,
+        totalCostValue: 0,
+        isPartialEstimate: false,
+      };
+    }
+
+    // For catalogs <= 500 items, fetch once cleanly to compute exact monetary inventory value
+    if (totalProducts <= 500) {
+      const snap = await getDocs(query(productsRef, orderBy('name', 'asc'), limit(500)));
+      let totalSaleValue = 0;
+      let totalCostValue = 0;
+      snap.docs.forEach((d, idx) => {
+        const p = normalizeProduct({ id: d.id, ...d.data() }, idx);
+        cacheProduct(p);
+        totalSaleValue += (p.stock || 0) * (p.price || 0);
+        totalCostValue += (p.stock || 0) * (p.costPrice || 0);
+      });
+      return {
+        totalProducts,
+        totalStockUnits,
+        totalSaleValue,
+        totalCostValue,
+        isPartialEstimate: false,
+      };
+    }
+
+    // Large catalog (> 500): return server-aggregated counts immediately with 0 document downloads!
+    return {
+      totalProducts,
+      totalStockUnits,
+      totalSaleValue: null,
+      totalCostValue: null,
+      isPartialEstimate: true,
+    };
+  } catch (err) {
+    const local = getStoredProducts();
+    return {
+      totalProducts: local.length,
+      totalStockUnits: local.reduce((s, p) => s + (p.stock || 0), 0),
+      totalSaleValue: local.reduce((s, p) => s + (p.stock || 0) * (p.price || 0), 0),
+      totalCostValue: local.reduce((s, p) => s + (p.stock || 0) * (p.costPrice || 0), 0),
+      isPartialEstimate: false,
+    };
+  }
+};
+
+/**
+ * Calculates full inventory valuation by paging safely in batches of 500 (on explicit user action).
+ */
+export const calculateFullInventoryValuation = async (
+  onProgress?: (processed: number) => void
+): Promise<{ totalSaleValue: number; totalCostValue: number; totalUnits: number; totalProducts: number }> => {
+  const productsRef = getTenantCollection('products');
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  let totalSaleValue = 0;
+  let totalCostValue = 0;
+  let totalUnits = 0;
+  let totalProducts = 0;
+  const BATCH = 500;
+
+  while (true) {
+    const q = query(
+      productsRef,
+      orderBy(documentId(), 'asc'),
+      ...(cursor ? [startAfter(cursor)] : []),
+      limit(BATCH)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) break;
+
+    snap.docs.forEach((d) => {
+      const data = d.data();
+      const stock = Number(data.stock) || 0;
+      const price = Number(data.price) || 0;
+      const costPrice = Number(data.costPrice) || 0;
+      totalProducts += 1;
+      totalUnits += stock;
+      totalSaleValue += stock * price;
+      totalCostValue += stock * costPrice;
+    });
+
+    onProgress?.(totalProducts);
+    if (snap.docs.length < BATCH) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+
+  return { totalSaleValue, totalCostValue, totalUnits, totalProducts };
+};
+
+/**
+ * Fetches specific products by ID (batched in chunks of 30) e.g. for Dashboard sales metadata lookup.
+ */
+export const fetchProductsByIds = async (ids: string[]): Promise<Map<string, Product>> => {
+  const result = new Map<string, Product>();
+  const missingIds: string[] = [];
+
+  for (const id of Array.from(new Set(ids)).filter(Boolean)) {
+    const cached = productMemoryCache.get(id);
+    if (cached) {
+      result.set(id, cached);
+    } else {
+      missingIds.push(id);
+    }
+  }
+
+  if (missingIds.length === 0) return result;
+
+  try {
+    const productsRef = getTenantCollection('products');
+    for (let i = 0; i < missingIds.length; i += 30) {
+      const chunk = missingIds.slice(i, i + 30);
+      const snap = await getDocs(query(productsRef, where(documentId(), 'in', chunk)));
+      snap.docs.forEach((d) => {
+        const prod = normalizeProduct({ id: d.id, ...d.data() });
+        cacheProduct(prod);
+        result.set(prod.id, prod);
+      });
+    }
+  } catch (err) {
+    logFirestoreError(err, OperationType.GET, getTenantPath('products'));
+  }
+
+  return result;
+};
+
+/**
+ * Paginated stream export of all products in batches of 500 for CSV generation without holding all in React state.
+ */
+export const exportAllProductsPaginated = async (
+  onProgress?: (count: number) => void
+): Promise<Product[]> => {
+  const productsRef = getTenantCollection('products');
+  const exported: Product[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  const BATCH = 500;
+
+  try {
+    while (true) {
+      const q = query(
+        productsRef,
+        orderBy('name', 'asc'),
+        orderBy(documentId(), 'asc'),
+        ...(cursor ? [startAfter(cursor)] : []),
+        limit(BATCH)
+      );
+      const snap = await getDocs(q);
+      if (snap.empty) break;
+
+      snap.docs.forEach((d, idx) => {
+        exported.push(normalizeProduct({ id: d.id, ...d.data() }, exported.length + idx));
+      });
+
+      onProgress?.(exported.length);
+      if (snap.docs.length < BATCH) break;
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+
+    if (exported.length === 0 && getStoredProducts().length > 0) {
+      return getStoredProducts();
+    }
+    return exported;
+  } catch {
+    return getStoredProducts();
+  }
+};
+
+// ==================== LEGACY COMPATIBILITY SHIM (NO FULL-COLLECTION LISTENER) ====================
+export const subscribeProducts = (callback: (products: Product[]) => void) => {
+  let active = true;
+  fetchProductsPage({ pageSize: 50 }).then((res) => {
+    if (active) callback(res.items);
+  });
+
+  const unsubMutations = subscribeProductMutations(() => {
+    // Only refresh bounded first page if legacy caller uses this shim
+    fetchProductsPage({ pageSize: 50 }).then((res) => {
+      if (active) callback(res.items);
+    });
+  });
 
   return () => {
-    unsubFirestore();
-    window.removeEventListener('pdv_local_sync_event', localHandler);
+    active = false;
+    unsubMutations();
   };
 };
 
-export const createProduct = async (productData: Omit<Product, 'id'>): Promise<string> => {
-  const newId = `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-  const cleanData = cleanFirestoreData({
-    id: newId,
-    ...productData,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  });
-
-  // 1. Update local storage immediately
-  const current = getStoredProducts();
-  const updated = [cleanData, ...current.filter((p) => p.id !== newId)];
-  setStoredData(getScopedKey(STORAGE_KEYS.PRODUCTS), updated);
-
-  // 2. Persist to Firestore
+// ==================== PRODUCT MUTATIONS (TARGETED, NO FULL RELOAD) ====================
+export const isStoragePathReferencedElsewhere = async (
+  storagePath: string,
+  excludeProductId?: string
+): Promise<boolean> => {
+  const cleanPath = (storagePath || '').trim();
+  if (!cleanPath) return false;
   try {
-    const docRef = getTenantDoc('products', newId);
-    await setDoc(docRef, cleanData, { merge: true });
-  } catch (err) {
-    console.warn('Aviso ao salvar produto no Firestore:', err);
+    const productsRef = getTenantCollection('products');
+    const [byMain, byThumb] = await Promise.all([
+      getDocs(query(productsRef, where('imageStoragePath', '==', cleanPath), limit(2))),
+      getDocs(query(productsRef, where('thumbnailStoragePath', '==', cleanPath), limit(2))),
+    ]);
+
+    const hasMainRef = byMain.docs.some((d) => d.id !== excludeProductId);
+    const hasThumbRef = byThumb.docs.some((d) => d.id !== excludeProductId);
+    return hasMainRef || hasThumbRef;
+  } catch {
+    // Em dúvida (ex: falha de rede), assume referenciado para evitar exclusão indevida
+    return true;
   }
+};
+
+export const generateNewProductId = (): string =>
+  `prod-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+
+export const createProduct = async (
+  productData: Omit<Product, 'id'> & { id?: string }
+): Promise<string> => {
+  const newId = (productData.id || '').trim() || generateNewProductId();
+  const now = new Date().toISOString();
+  const cleanData: Product = normalizeProduct(
+    cleanFirestoreData({
+      ...productData,
+      id: newId,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 1. Update in-memory cache & bounded local fallback
+  cacheProduct(cleanData);
+  const currentLocal = getStoredProducts();
+  if (currentLocal.length < MAX_LOCAL_STORAGE_PRODUCTS) {
+    setStoredData(getScopedKey(STORAGE_KEYS.PRODUCTS), [cleanData, ...currentLocal.filter((p) => p.id !== newId)]);
+  }
+
+  // 2. Notify UI to insert ONLY this record without re-querying Firestore
+  emitProductMutation({ type: 'created', product: cleanData });
+
+  // 3. Persist single doc to Firestore (non-blocking if offline)
+  const syncToCloud = async () => {
+    try {
+      const docRef = getTenantDoc('products', newId);
+      await setDoc(docRef, cleanFirestoreData(cleanData), { merge: true });
+    } catch (err) {
+      logFirestoreError(err, OperationType.CREATE, getTenantPath(`products/${newId}`));
+    }
+  };
+  const timeoutMs = typeof navigator !== 'undefined' && navigator.onLine === false ? 150 : 1500;
+  await Promise.race([syncToCloud(), new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))]);
 
   return newId;
 };
 
 export const updateProduct = async (id: string, productData: Partial<Product>): Promise<void> => {
-  const current = getStoredProducts();
-  const existing = current.find((p) => p.id === id);
-  const updatedItem: Product = {
+  const existing = productMemoryCache.get(id) || getStoredProducts().find((p) => p.id === id);
+  const now = new Date().toISOString();
+  const updatedItem: Product = normalizeProduct({
     ...(existing || ({} as Product)),
     ...productData,
     id,
-    updatedAt: new Date().toISOString(),
-  };
+    updatedAt: now,
+  });
 
-  const updatedList = current.map((p) => (p.id === id ? updatedItem : p));
-  setStoredData(getScopedKey(STORAGE_KEYS.PRODUCTS), updatedList);
-
-  try {
-    const docRef = getTenantDoc('products', id);
-    await setDoc(docRef, cleanFirestoreData(updatedItem), { merge: true });
-  } catch (err) {
-    console.warn('Aviso ao atualizar produto no Firestore:', err);
+  // 1. Update in-memory cache & bounded local fallback
+  cacheProduct(updatedItem);
+  const currentLocal = getStoredProducts();
+  if (currentLocal.some((p) => p.id === id)) {
+    setStoredData(
+      getScopedKey(STORAGE_KEYS.PRODUCTS),
+      currentLocal.map((p) => (p.id === id ? updatedItem : p))
+    );
   }
+
+  // 2. Notify UI to update ONLY this record
+  emitProductMutation({ type: 'updated', product: updatedItem });
+
+  // 3. Persist targeted fields to Firestore (non-blocking if offline)
+  const syncToCloud = async () => {
+    try {
+      const docRef = getTenantDoc('products', id);
+      await setDoc(docRef, cleanFirestoreData({ ...productData, id, updatedAt: now }), { merge: true });
+    } catch (err) {
+      logFirestoreError(err, OperationType.UPDATE, getTenantPath(`products/${id}`));
+    }
+  };
+  const timeoutMs = typeof navigator !== 'undefined' && navigator.onLine === false ? 150 : 1500;
+  await Promise.race([syncToCloud(), new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))]);
 };
 
 export const deleteProduct = async (id: string): Promise<void> => {
-  const current = getStoredProducts();
-  const updated = current.filter((p) => p.id !== id);
-  setStoredData(getScopedKey(STORAGE_KEYS.PRODUCTS), updated);
+  const existing =
+    productMemoryCache.get(id) || getStoredProducts().find((p) => p.id === id) || null;
+  let candidateStoragePaths: Array<string | undefined> = existing
+    ? [existing.imageStoragePath, existing.thumbnailStoragePath]
+    : [];
 
-  try {
-    const docRef = getTenantDoc('products', id);
-    await deleteDoc(docRef);
-  } catch (err) {
-    console.warn('Aviso ao deletar produto no Firestore:', err);
+  // 1. Remove from memory cache & bounded local fallback
+  productMemoryCache.delete(id);
+  const currentLocal = getStoredProducts();
+  if (currentLocal.some((p) => p.id === id)) {
+    setStoredData(
+      getScopedKey(STORAGE_KEYS.PRODUCTS),
+      currentLocal.filter((p) => p.id !== id)
+    );
   }
+
+  // 2. Notify UI to remove ONLY this item without reloading collection
+  emitProductMutation({ type: 'deleted', productId: id });
+
+  // 3. Delete single document in Firestore and, after confirmation, clean up unreferenced Storage files
+  const syncToCloud = async () => {
+    try {
+      const docRef = getTenantDoc('products', id);
+      if (candidateStoragePaths.length === 0) {
+        try {
+          const snap = await getDoc(docRef);
+          if (snap.exists()) {
+            const data = snap.data();
+            candidateStoragePaths = [data.imageStoragePath, data.thumbnailStoragePath];
+          }
+        } catch {
+          // ignore pre-read failure
+        }
+      }
+
+      await deleteDoc(docRef);
+
+      const tenantId = getTenantId();
+      if (tenantId && candidateStoragePaths.some(Boolean)) {
+        await deleteStorageFilesIfUnused(tenantId, candidateStoragePaths, (path) =>
+          isStoragePathReferencedElsewhere(path, id)
+        );
+      }
+    } catch (err) {
+      logFirestoreError(err, OperationType.DELETE, getTenantPath(`products/${id}`));
+    }
+  };
+  const timeoutMs = typeof navigator !== 'undefined' && navigator.onLine === false ? 150 : 1500;
+  await Promise.race([syncToCloud(), new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))]);
 };
 
 export const adjustProductStock = async (id: string, delta: number): Promise<void> => {
-  const current = getStoredProducts();
-  const updated = current.map((p) => {
-    if (p.id === id) {
-      return { ...p, stock: Math.max(0, (p.stock || 0) + delta), updatedAt: new Date().toISOString() };
-    }
-    return p;
-  });
-  setStoredData(getScopedKey(STORAGE_KEYS.PRODUCTS), updated);
+  const now = new Date().toISOString();
+  const existing = productMemoryCache.get(id) || getStoredProducts().find((p) => p.id === id);
+  const optimisticNewStock = existing ? Math.max(0, (existing.stock || 0) + delta) : undefined;
 
-  try {
-    const docRef = getTenantDoc('products', id);
-    const productDoc = await getDoc(docRef);
-    if (productDoc.exists()) {
-      const cur = productDoc.data().stock || 0;
-      await setDoc(docRef, { stock: Math.max(0, cur + delta), updatedAt: new Date().toISOString() }, { merge: true });
-    }
-  } catch (err) {
-    console.warn('Aviso ao ajustar estoque no Firestore:', err);
+  if (existing && optimisticNewStock !== undefined) {
+    cacheProduct({ ...existing, stock: optimisticNewStock, updatedAt: now });
   }
+
+  const currentLocal = getStoredProducts();
+  if (currentLocal.some((p) => p.id === id)) {
+    setStoredData(
+      getScopedKey(STORAGE_KEYS.PRODUCTS),
+      currentLocal.map((p) =>
+        p.id === id ? { ...p, stock: Math.max(0, (p.stock || 0) + delta), updatedAt: now } : p
+      )
+    );
+  }
+
+  // Notify UI immediately for the single affected product
+  emitProductMutation({
+    type: 'stock_adjusted',
+    productId: id,
+    delta,
+    newStock: optimisticNewStock,
+    updatedAt: now,
+  });
+
+  // Atomic Firestore single-document update/transaction (non-blocking if offline)
+  const syncToCloud = async () => {
+    try {
+      const docRef = getTenantDoc('products', id);
+      if (delta >= 0) {
+        await updateDoc(docRef, {
+          stock: increment(delta),
+          updatedAt: now,
+        });
+      } else {
+        const confirmedStock = await runTransaction(db, async (tx) => {
+          const snap = await tx.get(docRef);
+          if (!snap.exists()) return null;
+          const cur = Number(snap.data().stock) || 0;
+          const next = Math.max(0, cur + delta);
+          tx.update(docRef, { stock: next, updatedAt: now });
+          return next;
+        });
+        if (confirmedStock !== null && existing) {
+          cacheProduct({ ...existing, stock: confirmedStock, updatedAt: now });
+          emitProductMutation({
+            type: 'stock_adjusted',
+            productId: id,
+            delta: 0,
+            newStock: confirmedStock,
+            updatedAt: now,
+          });
+        }
+      }
+    } catch (err) {
+      logFirestoreError(err, OperationType.UPDATE, getTenantPath(`products/${id}`));
+    }
+  };
+  const timeoutMs = typeof navigator !== 'undefined' && navigator.onLine === false ? 150 : 1500;
+  await Promise.race([syncToCloud(), new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))]);
 };
 
 // ==================== CATEGORIES ====================
@@ -359,7 +1449,7 @@ export const subscribeCategories = (callback: (categories: Category[]) => void) 
   callback(getStoredCategories());
 
   const categoriesRef = getTenantCollection('categories');
-  const q = query(categoriesRef, orderBy('name', 'asc'));
+  const q = query(categoriesRef, orderBy('name', 'asc'), limit(200));
 
   const unsubFirestore = onSnapshot(
     q,
@@ -377,7 +1467,7 @@ export const subscribeCategories = (callback: (categories: Category[]) => void) 
       }
     },
     (error) => {
-      console.warn('Aviso ao escutar categorias:', error);
+      logFirestoreError(error, OperationType.LIST, getTenantPath('categories'));
       callback(getStoredCategories());
     }
   );
@@ -410,7 +1500,7 @@ export const createCategory = async (categoryData: Omit<Category, 'id'>): Promis
     const docRef = getTenantDoc('categories', newId);
     await setDoc(docRef, cleanData, { merge: true });
   } catch (err) {
-    console.warn('Aviso ao salvar categoria:', err);
+    logFirestoreError(err, OperationType.CREATE, getTenantPath(`categories/${newId}`));
   }
 
   return newId;
@@ -425,7 +1515,7 @@ export const updateCategory = async (id: string, categoryData: Partial<Category>
     const docRef = getTenantDoc('categories', id);
     await setDoc(docRef, cleanFirestoreData(categoryData), { merge: true });
   } catch (err) {
-    console.warn('Aviso ao atualizar categoria:', err);
+    logFirestoreError(err, OperationType.UPDATE, getTenantPath(`categories/${id}`));
   }
 };
 
@@ -437,7 +1527,7 @@ export const deleteCategory = async (id: string): Promise<void> => {
     const docRef = getTenantDoc('categories', id);
     await deleteDoc(docRef);
   } catch (err) {
-    console.warn('Aviso ao deletar categoria:', err);
+    logFirestoreError(err, OperationType.DELETE, getTenantPath(`categories/${id}`));
   }
 };
 
@@ -446,7 +1536,7 @@ export const subscribeCustomers = (callback: (customers: Customer[]) => void) =>
   callback(getStoredCustomers());
 
   const customersRef = getTenantCollection('customers');
-  const q = query(customersRef, orderBy('name', 'asc'));
+  const q = query(customersRef, orderBy('name', 'asc'), limit(500));
 
   const unsubFirestore = onSnapshot(
     q,
@@ -464,7 +1554,7 @@ export const subscribeCustomers = (callback: (customers: Customer[]) => void) =>
       }
     },
     (error) => {
-      console.warn('Aviso ao escutar clientes:', error);
+      logFirestoreError(error, OperationType.LIST, getTenantPath('customers'));
       callback(getStoredCustomers());
     }
   );
@@ -497,7 +1587,7 @@ export const createCustomer = async (customerData: Omit<Customer, 'id'>): Promis
     const docRef = getTenantDoc('customers', newId);
     await setDoc(docRef, cleanData, { merge: true });
   } catch (err) {
-    console.warn('Aviso ao salvar cliente:', err);
+    logFirestoreError(err, OperationType.CREATE, getTenantPath(`customers/${newId}`));
   }
 
   return newId;
@@ -512,7 +1602,7 @@ export const updateCustomer = async (id: string, customerData: Partial<Customer>
     const docRef = getTenantDoc('customers', id);
     await setDoc(docRef, cleanFirestoreData(customerData), { merge: true });
   } catch (err) {
-    console.warn('Aviso ao atualizar cliente:', err);
+    logFirestoreError(err, OperationType.UPDATE, getTenantPath(`customers/${id}`));
   }
 };
 
@@ -524,7 +1614,7 @@ export const deleteCustomer = async (id: string): Promise<void> => {
     const docRef = getTenantDoc('customers', id);
     await deleteDoc(docRef);
   } catch (err) {
-    console.warn('Aviso ao excluir cliente:', err);
+    logFirestoreError(err, OperationType.DELETE, getTenantPath(`customers/${id}`));
   }
 };
 
@@ -533,7 +1623,7 @@ export const subscribeSales = (callback: (sales: Sale[]) => void) => {
   callback(getStoredSales());
 
   const salesRef = getTenantCollection('sales');
-  const q = query(salesRef, orderBy('createdAt', 'desc'));
+  const q = query(salesRef, orderBy('createdAt', 'desc'), limit(500));
 
   const unsubFirestore = onSnapshot(
     q,
@@ -551,7 +1641,7 @@ export const subscribeSales = (callback: (sales: Sale[]) => void) => {
       }
     },
     (error) => {
-      console.warn('Aviso ao escutar vendas:', error);
+      logFirestoreError(error, OperationType.LIST, getTenantPath('sales'));
       callback(getStoredSales());
     }
   );
@@ -573,7 +1663,7 @@ export const subscribeQuotes = (callback: (quotes: Quote[]) => void) => {
   callback(getStoredQuotes());
 
   const colRef = getTenantCollection('quotes');
-  const q = query(colRef, orderBy('createdAt', 'desc'));
+  const q = query(colRef, orderBy('createdAt', 'desc'), limit(200));
 
   const unsubFirestore = onSnapshot(
     q,
@@ -605,7 +1695,7 @@ export const subscribeQuotes = (callback: (quotes: Quote[]) => void) => {
       }
     },
     (error) => {
-      console.warn('Aviso ao escutar orçamentos:', error);
+      logFirestoreError(error, OperationType.LIST, getTenantPath('quotes'));
       callback(getStoredQuotes());
     }
   );
@@ -637,24 +1727,19 @@ export const saveQuoteTransaction = async (
     createdAt,
   });
 
-  // 1. Add to local quotes immediately
   const currentQuotes = getStoredQuotes();
   setStoredData(getScopedKey(STORAGE_KEYS.QUOTES), [fullQuote, ...currentQuotes]);
 
-  // 2. Sync to Firestore in non-blocking race
   const syncToCloud = async () => {
     try {
       const qRef = getTenantDoc('quotes', quoteId);
       await setDoc(qRef, fullQuote, { merge: true });
     } catch (err) {
-      console.warn('Aviso ao registrar orçamento no Firestore:', err);
+      logFirestoreError(err, OperationType.CREATE, getTenantPath(`quotes/${quoteId}`));
     }
   };
 
-  await Promise.race([
-    syncToCloud(),
-    new Promise((resolve) => setTimeout(resolve, 500)),
-  ]);
+  await Promise.race([syncToCloud(), new Promise((resolve) => setTimeout(resolve, 500))]);
 
   return fullQuote;
 };
@@ -688,7 +1773,7 @@ export const updateQuoteStatus = async (
     if (status === 'converted') updateData.convertedAt = updatedAt;
     await updateDoc(qRef, updateData);
   } catch (err) {
-    console.warn('Aviso ao atualizar status de orçamento no Firestore:', err);
+    logFirestoreError(err, OperationType.UPDATE, getTenantPath(`quotes/${quoteId}`));
   }
 };
 
@@ -703,11 +1788,13 @@ export const deleteQuote = async (quoteId: string): Promise<void> => {
     const qRef = getTenantDoc('quotes', quoteId);
     await deleteDoc(qRef);
   } catch (err) {
-    console.warn('Aviso ao excluir orçamento do Firestore:', err);
+    logFirestoreError(err, OperationType.DELETE, getTenantPath(`quotes/${quoteId}`));
   }
 };
 
-export const processSaleTransaction = async (saleData: Omit<Sale, 'id' | 'saleNumber' | 'createdAt'>): Promise<Sale> => {
+export const processSaleTransaction = async (
+  saleData: Omit<Sale, 'id' | 'saleNumber' | 'createdAt'>
+): Promise<Sale> => {
   const saleId = `sale-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
   const saleNumber = `VD-${Date.now().toString().slice(-6)}`;
   const createdAt = new Date().toISOString();
@@ -723,20 +1810,39 @@ export const processSaleTransaction = async (saleData: Omit<Sale, 'id' | 'saleNu
   const currentSales = getStoredSales();
   setStoredData(getScopedKey(STORAGE_KEYS.SALES), [fullSale, ...currentSales]);
 
-  // 2. Decrement local product stock immediately
-  const currentProducts = getStoredProducts();
-  const updatedProducts = currentProducts.map((p) => {
-    const saleItem = saleData.items.find((i) => i.productId === p.id);
-    if (saleItem) {
-      return {
-        ...p,
-        stock: Math.max(0, (p.stock || 0) - saleItem.quantity),
-        updatedAt: createdAt,
-      };
+  // 2. Targeted stock decrement in memory cache, bounded local cache, & UI mutation bus (NO full catalog scan)
+  const itemDeltaMap = new Map<string, number>();
+  saleData.items.forEach((i) => {
+    if (i.productId) {
+      itemDeltaMap.set(i.productId, (itemDeltaMap.get(i.productId) || 0) + i.quantity);
     }
-    return p;
   });
-  setStoredData(getScopedKey(STORAGE_KEYS.PRODUCTS), updatedProducts);
+
+  itemDeltaMap.forEach((qty, productId) => {
+    const cached = productMemoryCache.get(productId);
+    const newStock = cached ? Math.max(0, (cached.stock || 0) - qty) : undefined;
+    if (cached && newStock !== undefined) {
+      cacheProduct({ ...cached, stock: newStock, updatedAt: createdAt });
+    }
+    emitProductMutation({
+      type: 'stock_adjusted',
+      productId,
+      delta: -qty,
+      newStock,
+      updatedAt: createdAt,
+    });
+  });
+
+  const localProducts = getStoredProducts();
+  if (localProducts.length > 0 && localProducts.some((p) => itemDeltaMap.has(p.id))) {
+    setStoredData(
+      getScopedKey(STORAGE_KEYS.PRODUCTS),
+      localProducts.map((p) => {
+        const qty = itemDeltaMap.get(p.id);
+        return qty ? { ...p, stock: Math.max(0, (p.stock || 0) - qty), updatedAt: createdAt } : p;
+      })
+    );
+  }
 
   // 3. Sync to Firestore in background/fast race (never block POS transaction)
   const syncToCloud = async () => {
@@ -744,24 +1850,21 @@ export const processSaleTransaction = async (saleData: Omit<Sale, 'id' | 'saleNu
       const saleRef = getTenantDoc('sales', saleId);
       await setDoc(saleRef, fullSale, { merge: true });
 
-      for (const item of saleData.items) {
-        if (!item.productId) continue;
-        const pRef = getTenantDoc('products', item.productId);
-        updateDoc(pRef, {
-          stock: increment(-item.quantity),
+      const batch = writeBatch(db);
+      itemDeltaMap.forEach((qty, productId) => {
+        const pRef = getTenantDoc('products', productId);
+        batch.update(pRef, {
+          stock: increment(-qty),
           updatedAt: createdAt,
-        }).catch((err) => console.warn('Stock update warning:', err));
-      }
+        });
+      });
+      await batch.commit();
     } catch (err) {
-      console.warn('Aviso ao registrar venda no Firestore:', err);
+      logFirestoreError(err, OperationType.WRITE, getTenantPath(`sales/${saleId}`));
     }
   };
 
-  // Wait max 500ms for cloud confirmation, then continue immediately so cashier is never blocked
-  await Promise.race([
-    syncToCloud(),
-    new Promise((resolve) => setTimeout(resolve, 500)),
-  ]);
+  await Promise.race([syncToCloud(), new Promise((resolve) => setTimeout(resolve, 500))]);
 
   return fullSale;
 };
@@ -787,26 +1890,46 @@ export const cancelSale = async (sale: Sale, canceledBy: string, reason?: string
   });
   setStoredData(getScopedKey(STORAGE_KEYS.SALES), updatedSales);
 
-  // 2. Restore stock locally
-  const currentProducts = getStoredProducts();
-  const updatedProducts = currentProducts.map((p) => {
-    const saleItem = sale.items.find((i) => i.productId === p.id);
-    if (saleItem) {
-      return {
-        ...p,
-        stock: (p.stock || 0) + saleItem.quantity,
-        updatedAt,
-      };
+  // 2. Restore stock via targeted updates
+  const itemRestoreMap = new Map<string, number>();
+  sale.items.forEach((i) => {
+    if (i.productId) {
+      itemRestoreMap.set(i.productId, (itemRestoreMap.get(i.productId) || 0) + i.quantity);
     }
-    return p;
   });
-  setStoredData(getScopedKey(STORAGE_KEYS.PRODUCTS), updatedProducts);
 
-  // 3. Firestore batch update (fast/non-blocking)
+  itemRestoreMap.forEach((qty, productId) => {
+    const cached = productMemoryCache.get(productId);
+    const newStock = cached ? (cached.stock || 0) + qty : undefined;
+    if (cached && newStock !== undefined) {
+      cacheProduct({ ...cached, stock: newStock, updatedAt });
+    }
+    emitProductMutation({
+      type: 'stock_adjusted',
+      productId,
+      delta: qty,
+      newStock,
+      updatedAt,
+    });
+  });
+
+  const localProducts = getStoredProducts();
+  if (localProducts.length > 0 && localProducts.some((p) => itemRestoreMap.has(p.id))) {
+    setStoredData(
+      getScopedKey(STORAGE_KEYS.PRODUCTS),
+      localProducts.map((p) => {
+        const qty = itemRestoreMap.get(p.id);
+        return qty ? { ...p, stock: (p.stock || 0) + qty, updatedAt } : p;
+      })
+    );
+  }
+
+  // 3. Firestore batch update
   const syncCancelToCloud = async () => {
     try {
+      const batch = writeBatch(db);
       const saleRef = getTenantDoc('sales', sale.id);
-      await setDoc(
+      batch.set(
         saleRef,
         {
           status: 'canceled',
@@ -817,23 +1940,21 @@ export const cancelSale = async (sale: Sale, canceledBy: string, reason?: string
         { merge: true }
       );
 
-      for (const item of sale.items) {
-        if (!item.productId) continue;
-        const pRef = getTenantDoc('products', item.productId);
-        updateDoc(pRef, {
-          stock: increment(item.quantity),
+      itemRestoreMap.forEach((qty, productId) => {
+        const pRef = getTenantDoc('products', productId);
+        batch.update(pRef, {
+          stock: increment(qty),
           updatedAt,
-        }).catch((err) => console.warn('Stock restore warning:', err));
-      }
+        });
+      });
+
+      await batch.commit();
     } catch (err) {
-      console.warn('Aviso ao cancelar venda no Firestore:', err);
+      logFirestoreError(err, OperationType.UPDATE, getTenantPath(`sales/${sale.id}`));
     }
   };
 
-  await Promise.race([
-    syncCancelToCloud(),
-    new Promise((resolve) => setTimeout(resolve, 500)),
-  ]);
+  await Promise.race([syncCancelToCloud(), new Promise((resolve) => setTimeout(resolve, 500))]);
 };
 
 export const processReturnTransaction = async (returnData: {
@@ -877,7 +1998,9 @@ export const processReturnTransaction = async (returnData: {
     paymentMethod: returnData.paymentMethod,
     amountPaid: returnData.total,
     change: 0,
-    notes: returnData.notes || (returnData.returnReason ? `Motivo: ${returnData.returnReason}` : 'Devolução de produtos ao estoque'),
+    notes:
+      returnData.notes ||
+      (returnData.returnReason ? `Motivo: ${returnData.returnReason}` : 'Devolução de produtos ao estoque'),
     status: 'returned' as const,
     returnReason: returnData.returnReason || 'Devolução solicitada pelo cliente',
     returnedAt: createdAt,
@@ -889,44 +2012,62 @@ export const processReturnTransaction = async (returnData: {
   const currentSales = getStoredSales();
   setStoredData(getScopedKey(STORAGE_KEYS.SALES), [fullReturn, ...currentSales]);
 
-  // 2. INCREMENT product stock locally immediately
-  const currentProducts = getStoredProducts();
-  const updatedProducts = currentProducts.map((p) => {
-    const returnedItem = returnData.items.find((i) => i.product.id === p.id);
-    if (returnedItem) {
-      return {
-        ...p,
-        stock: (p.stock || 0) + returnedItem.quantity,
-        updatedAt: createdAt,
-      };
+  // 2. Targeted stock increment in memory cache & UI mutation bus
+  const returnQtyMap = new Map<string, number>();
+  returnData.items.forEach((i) => {
+    if (i.product.id) {
+      returnQtyMap.set(i.product.id, (returnQtyMap.get(i.product.id) || 0) + i.quantity);
     }
-    return p;
   });
-  setStoredData(getScopedKey(STORAGE_KEYS.PRODUCTS), updatedProducts);
+
+  returnQtyMap.forEach((qty, productId) => {
+    const cached = productMemoryCache.get(productId);
+    const newStock = cached ? (cached.stock || 0) + qty : undefined;
+    if (cached && newStock !== undefined) {
+      cacheProduct({ ...cached, stock: newStock, updatedAt: createdAt });
+    }
+    emitProductMutation({
+      type: 'stock_adjusted',
+      productId,
+      delta: qty,
+      newStock,
+      updatedAt: createdAt,
+    });
+  });
+
+  const localProducts = getStoredProducts();
+  if (localProducts.length > 0 && localProducts.some((p) => returnQtyMap.has(p.id))) {
+    setStoredData(
+      getScopedKey(STORAGE_KEYS.PRODUCTS),
+      localProducts.map((p) => {
+        const qty = returnQtyMap.get(p.id);
+        return qty ? { ...p, stock: (p.stock || 0) + qty, updatedAt: createdAt } : p;
+      })
+    );
+  }
 
   // 3. Sync to Firestore in background / fast race
   const syncReturnToCloud = async () => {
     try {
+      const batch = writeBatch(db);
       const saleRef = getTenantDoc('sales', saleId);
-      await setDoc(saleRef, fullReturn, { merge: true });
+      batch.set(saleRef, fullReturn, { merge: true });
 
-      for (const item of returnData.items) {
-        if (!item.product.id) continue;
-        const pRef = getTenantDoc('products', item.product.id);
-        updateDoc(pRef, {
-          stock: increment(item.quantity),
+      returnQtyMap.forEach((qty, productId) => {
+        const pRef = getTenantDoc('products', productId);
+        batch.update(pRef, {
+          stock: increment(qty),
           updatedAt: createdAt,
-        }).catch((err) => console.warn('Stock increment on return warning:', err));
-      }
+        });
+      });
+
+      await batch.commit();
     } catch (err) {
-      console.warn('Aviso ao registrar devolução no Firestore:', err);
+      logFirestoreError(err, OperationType.WRITE, getTenantPath(`sales/${saleId}`));
     }
   };
 
-  await Promise.race([
-    syncReturnToCloud(),
-    new Promise((resolve) => setTimeout(resolve, 500)),
-  ]);
+  await Promise.race([syncReturnToCloud(), new Promise((resolve) => setTimeout(resolve, 500))]);
 
   return fullReturn;
 };
@@ -936,7 +2077,7 @@ export const subscribeUsers = (callback: (users: UserProfile[]) => void) => {
   callback(getStoredUsers());
 
   const usersRef = getTenantCollection('users');
-  const q = query(usersRef, orderBy('name', 'asc'));
+  const q = query(usersRef, orderBy('name', 'asc'), limit(100));
 
   const unsubFirestore = onSnapshot(
     q,
@@ -954,7 +2095,7 @@ export const subscribeUsers = (callback: (users: UserProfile[]) => void) => {
       }
     },
     (error) => {
-      console.warn('Aviso ao escutar usuários:', error);
+      logFirestoreError(error, OperationType.LIST, getTenantPath('users'));
       callback(getStoredUsers());
     }
   );
@@ -982,7 +2123,7 @@ export const saveUserProfile = async (user: UserProfile): Promise<void> => {
     const userRef = getTenantDoc('users', user.id);
     await setDoc(userRef, cleanFirestoreData(user), { merge: true });
   } catch (err) {
-    console.warn('Aviso ao salvar usuário:', err);
+    logFirestoreError(err, OperationType.WRITE, getTenantPath(`users/${user.id}`));
   }
 };
 
@@ -995,7 +2136,7 @@ export const updateUserProfile = async (id: string, updates: Partial<UserProfile
     const userRef = getTenantDoc('users', id);
     await setDoc(userRef, cleanFirestoreData(updates), { merge: true });
   } catch (err) {
-    console.warn('Aviso ao atualizar usuário:', err);
+    logFirestoreError(err, OperationType.UPDATE, getTenantPath(`users/${id}`));
   }
 };
 
@@ -1007,7 +2148,7 @@ export const deleteUserProfile = async (id: string): Promise<void> => {
     const userRef = getTenantDoc('users', id);
     await deleteDoc(userRef);
   } catch (err) {
-    console.warn('Aviso ao excluir usuário:', err);
+    logFirestoreError(err, OperationType.DELETE, getTenantPath(`users/${id}`));
   }
 };
 
@@ -1029,7 +2170,7 @@ export const subscribeStoreSettings = (callback: (settings: StoreSettings) => vo
       }
     },
     (error) => {
-      console.warn('Aviso ao escutar configurações:', error);
+      logFirestoreError(error, OperationType.GET, getTenantPath('settings/store'));
       callback(getStoredSettings());
     }
   );
@@ -1059,7 +2200,7 @@ export const saveStoreSettings = async (settings: StoreSettings): Promise<void> 
     const settingsRef = getTenantDoc('settings', 'store');
     await setDoc(settingsRef, cleanFirestoreData(settings), { merge: true });
   } catch (err) {
-    console.warn('Aviso ao salvar configurações:', err);
+    logFirestoreError(err, OperationType.WRITE, getTenantPath('settings/store'));
   }
 };
 
@@ -1080,8 +2221,10 @@ export const clearAllDatabaseData = async (options?: {
   const deletedCounts = { products: 0, sales: 0, customers: 0, categories: 0 };
 
   if (includeProducts) {
-    deletedCounts.products = getStoredProducts().length;
+    deletedCounts.products = await fetchProductsCount('all');
+    productMemoryCache.clear();
     setStoredData(getScopedKey(STORAGE_KEYS.PRODUCTS), []);
+    emitProductMutation({ type: 'cleared' });
   }
   if (includeSales) {
     deletedCounts.sales = getStoredSales().length;
@@ -1097,17 +2240,20 @@ export const clearAllDatabaseData = async (options?: {
     setStoredData(getScopedKey(STORAGE_KEYS.CATEGORIES), []);
   }
 
-  // Clear Firestore collections
+  // Clear Firestore collections safely in chunked batches of 400 (respecting 500-op Firestore batch limit)
   const clearCollection = async (name: string) => {
     try {
-      const snap = await getDocs(getTenantCollection(name));
-      if (!snap.empty) {
+      const colRef = getTenantCollection(name);
+      while (true) {
+        const snap = await getDocs(query(colRef, limit(400)));
+        if (snap.empty) break;
         const batch = writeBatch(db);
         snap.docs.forEach((d) => batch.delete(d.ref));
         await batch.commit();
+        if (snap.docs.length < 400) break;
       }
     } catch (e) {
-      console.warn(`Aviso ao limpar ${name}:`, e);
+      logFirestoreError(e, OperationType.DELETE, getTenantPath(name));
     }
   };
 

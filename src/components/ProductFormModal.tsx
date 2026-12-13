@@ -18,7 +18,26 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { Product, Category } from '../types';
-import { createProduct, updateProduct, deleteProduct, createCategory } from '../services/firestoreService';
+import {
+  createProduct,
+  updateProduct,
+  deleteProduct,
+  createCategory,
+  generateNewProductId,
+  getTenantId,
+  isStoragePathReferencedElsewhere,
+} from '../services/firestoreService';
+import {
+  processProductImage,
+  ProcessedProductImages,
+  formatBytesCompact,
+} from '../utils/imageProcessor';
+import {
+  uploadProductImages,
+  deleteStorageFilesIfUnused,
+  hasProductImage,
+} from '../services/imageStorageService';
+import { LazyProductImage } from './LazyProductImage';
 import { CameraBarcodeScannerModal } from './CameraBarcodeScannerModal';
 import { CameraCaptureModal } from './CameraCaptureModal';
 import { ConfirmModal } from './ConfirmModal';
@@ -47,7 +66,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   categories,
   onSuccess,
 }) => {
-  const { isAdmin } = useAuth();
+  const { isAdmin, companyId } = useAuth();
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [barcode, setBarcode] = useState('');
@@ -58,6 +77,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [minStock, setMinStock] = useState('0');
   const [unit, setUnit] = useState('UN');
   const [imageUrl, setImageUrl] = useState('');
+  const [pendingProcessedImages, setPendingProcessedImages] = useState<{
+    processed: ProcessedProductImages;
+    previewUrl: string;
+  } | null>(null);
+  const [removeExistingImage, setRemoveExistingImage] = useState(false);
+  const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isCameraScannerOpen, setIsCameraScannerOpen] = useState(false);
@@ -127,56 +152,49 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    // Check size limit (max 5MB)
-    if (file.size > 5 * 1024 * 1024) {
-      setError('A foto selecionada é muito grande. Escolha uma imagem de até 5MB.');
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const result = event.target?.result as string;
-      if (result) {
-        // Optimize and resize on canvas if needed
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          const maxDim = 800;
-          let w = img.width;
-          let h = img.height;
-          if (w > maxDim || h > maxDim) {
-            if (w > h) {
-              h = Math.round((h * maxDim) / w);
-              w = maxDim;
-            } else {
-              w = Math.round((w * maxDim) / h);
-              h = maxDim;
-            }
-          }
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(img, 0, 0, w, h);
-            const optimized = canvas.toDataURL('image/jpeg', 0.85);
-            setImageUrl(optimized);
-          } else {
-            setImageUrl(result);
-          }
-        };
-        img.src = result;
+  // Limpa preview blob URL ao trocar ou desmontar
+  useEffect(() => {
+    return () => {
+      if (pendingProcessedImages?.previewUrl) {
+        URL.revokeObjectURL(pendingProcessedImages.previewUrl);
       }
     };
-    reader.readAsDataURL(file);
-    // reset input
+  }, [pendingProcessedImages]);
+
+  const applyProcessedPhoto = async (source: File | Blob | string) => {
+    try {
+      setIsProcessingImage(true);
+      setError(null);
+      const processed = await processProductImage(source);
+      const previewUrl = URL.createObjectURL(processed.principalBlob);
+      setPendingProcessedImages((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+        return { processed, previewUrl };
+      });
+      setRemoveExistingImage(false);
+      setImageUrl('');
+    } catch (err: any) {
+      console.error('Erro ao processar imagem:', err);
+      setError(err?.message || 'Não foi possível processar a imagem selecionada.');
+    } finally {
+      setIsProcessingImage(false);
+    }
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
     e.target.value = '';
+    if (!file) return;
+    await applyProcessedPhoto(file);
   };
 
   useEffect(() => {
+    setPendingProcessedImages((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+    setRemoveExistingImage(false);
+
     if (productToEdit) {
       setName(formatTitleCase(productToEdit.name));
       setCode(productToEdit.code);
@@ -187,7 +205,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setStock(productToEdit.stock !== undefined && productToEdit.stock !== null ? productToEdit.stock.toString() : '1');
       setMinStock(productToEdit.minStock !== undefined && productToEdit.minStock !== null ? productToEdit.minStock.toString() : '0');
       setUnit(productToEdit.unit || 'UN');
-      setImageUrl(productToEdit.imageUrl || '');
+      setImageUrl(
+        productToEdit.imageUrl && !productToEdit.imageUrl.startsWith('data:')
+          ? productToEdit.imageUrl
+          : ''
+      );
     } else {
       setName('');
       setCode(`#${Math.floor(10000 + Math.random() * 90000)}`);
@@ -221,6 +243,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       return;
     }
 
+    const trimmedExternalUrl = imageUrl.trim();
+    if (trimmedExternalUrl.startsWith('data:')) {
+      setError('Imagens em Base64 não são permitidas no Firestore. Use câmera ou galeria para enviar ao Storage.');
+      return;
+    }
+
     const costNum = typeof costPrice === 'number' ? costPrice : parseCurrencyToNumber(costPrice);
 
     const cleanStockStr = stock.toString().replace(',', '.').trim();
@@ -234,10 +262,67 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       : 0;
 
     const selectedCategory = categories.find((c) => c.id === categoryId);
+    const activeCompanyId = companyId || getTenantId();
+    const targetProductId = productToEdit ? productToEdit.id : generateNewProductId();
 
     try {
       setIsSaving(true);
       setError(null);
+
+      let nextImageStoragePath = productToEdit?.imageStoragePath || '';
+      let nextThumbStoragePath = productToEdit?.thumbnailStoragePath || '';
+      let nextImageUpdatedAt = productToEdit?.imageUpdatedAt || '';
+      let nextImageUrl = productToEdit?.imageUrl || '';
+      const oldStoragePathsToCleanup: Array<string | undefined> = [];
+
+      if (pendingProcessedImages) {
+        const uploaded = await uploadProductImages(
+          activeCompanyId,
+          targetProductId,
+          pendingProcessedImages.processed
+        );
+
+        if (
+          productToEdit?.imageStoragePath &&
+          productToEdit.imageStoragePath !== uploaded.imageStoragePath
+        ) {
+          oldStoragePathsToCleanup.push(productToEdit.imageStoragePath);
+        }
+        if (
+          productToEdit?.thumbnailStoragePath &&
+          productToEdit.thumbnailStoragePath !== uploaded.thumbnailStoragePath
+        ) {
+          oldStoragePathsToCleanup.push(productToEdit.thumbnailStoragePath);
+        }
+
+        nextImageStoragePath = uploaded.imageStoragePath;
+        nextThumbStoragePath = uploaded.thumbnailStoragePath;
+        nextImageUpdatedAt = uploaded.imageUpdatedAt;
+        // Remove qualquer Base64 legado desse item após upload confirmado no Storage
+        nextImageUrl = '';
+      } else if (removeExistingImage) {
+        if (productToEdit?.imageStoragePath) {
+          oldStoragePathsToCleanup.push(productToEdit.imageStoragePath);
+        }
+        if (productToEdit?.thumbnailStoragePath) {
+          oldStoragePathsToCleanup.push(productToEdit.thumbnailStoragePath);
+        }
+        nextImageStoragePath = '';
+        nextThumbStoragePath = '';
+        nextImageUpdatedAt = '';
+        nextImageUrl = '';
+      } else if (trimmedExternalUrl && trimmedExternalUrl !== (productToEdit?.imageUrl || '')) {
+        if (productToEdit?.imageStoragePath) {
+          oldStoragePathsToCleanup.push(productToEdit.imageStoragePath);
+        }
+        if (productToEdit?.thumbnailStoragePath) {
+          oldStoragePathsToCleanup.push(productToEdit.thumbnailStoragePath);
+        }
+        nextImageStoragePath = '';
+        nextThumbStoragePath = '';
+        nextImageUpdatedAt = new Date().toISOString();
+        nextImageUrl = trimmedExternalUrl;
+      }
 
       const productPayload = {
         name: formatTitleCase(name.trim()),
@@ -250,19 +335,26 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         stock: stockNum,
         minStock: minStockNum,
         unit: unit.trim().toUpperCase() || 'UN',
-        imageUrl: imageUrl.trim() || '',
+        imageUrl: nextImageUrl,
+        imageStoragePath: nextImageStoragePath,
+        thumbnailStoragePath: nextThumbStoragePath,
+        imageUpdatedAt: nextImageUpdatedAt,
       };
 
       if (productToEdit) {
-        await Promise.race([
-          updateProduct(productToEdit.id, productPayload),
-          new Promise((resolve) => setTimeout(resolve, 3000)),
-        ]);
+        await updateProduct(productToEdit.id, productPayload);
       } else {
-        await Promise.race([
-          createProduct(productPayload),
-          new Promise((resolve) => setTimeout(resolve, 3000)),
-        ]);
+        await createProduct({
+          id: targetProductId,
+          ...productPayload,
+        });
+      }
+
+      // Exclui versões antigas do Storage SOMENTE após confirmar atualização no Firestore
+      if (activeCompanyId && oldStoragePathsToCleanup.length > 0) {
+        await deleteStorageFilesIfUnused(activeCompanyId, oldStoragePathsToCleanup, (path) =>
+          isStoragePathReferencedElsewhere(path, targetProductId)
+        );
       }
 
       onSuccess?.();
@@ -332,98 +424,168 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           )}
 
           {/* FOTO DO PRODUTO (COMPACTO E PRODUTIVO) */}
-          <div
-            id="section-product-photo-top"
-            className="p-2.5 sm:p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 rounded-2xl flex items-center gap-2.5"
-          >
-            {/* Miniatura compacta da foto */}
-            <div className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-700 border border-slate-300 dark:border-slate-600 flex items-center justify-center shrink-0 group shadow-2xs">
-              {imageUrl ? (
-                <>
-                  <img
-                    src={imageUrl}
-                    alt="Foto"
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover cursor-pointer"
-                    onClick={() => setIsPreviewZoomOpen(true)}
-                    onError={(e) => {
-                      (e.target as HTMLElement).style.display = 'none';
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setIsPreviewZoomOpen(true)}
-                    className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white cursor-zoom-in"
-                    title="Ver zoom da foto"
-                  >
-                    <ZoomIn className="w-4 h-4 text-white" />
-                  </button>
-                </>
-              ) : (
-                <div className="flex flex-col items-center justify-center text-slate-400 dark:text-slate-500">
-                  <Camera className="w-5 h-5 stroke-[1.5]" />
+          {(() => {
+            const hasExistingStoredPhoto =
+              !removeExistingImage && !pendingProcessedImages && hasProductImage(productToEdit);
+            const hasAnyPhoto = Boolean(
+              pendingProcessedImages || imageUrl.trim() || hasExistingStoredPhoto
+            );
+
+            return (
+              <div
+                id="section-product-photo-top"
+                className="p-2.5 sm:p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 rounded-2xl space-y-1.5"
+              >
+                <div className="flex items-center gap-2.5">
+                  {/* Miniatura / Prévia da foto */}
+                  <div className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-700 border border-slate-300 dark:border-slate-600 flex items-center justify-center shrink-0 group shadow-2xs">
+                    {isProcessingImage ? (
+                      <div className="w-5 h-5 border-2 border-orange-500 border-t-transparent rounded-full animate-spin" />
+                    ) : pendingProcessedImages ? (
+                      <>
+                        <img
+                          src={pendingProcessedImages.previewUrl}
+                          alt="Prévia WebP"
+                          className="w-full h-full object-cover cursor-pointer"
+                          onClick={() => setIsPreviewZoomOpen(true)}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setIsPreviewZoomOpen(true)}
+                          className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white cursor-zoom-in"
+                          title="Ver zoom da foto"
+                        >
+                          <ZoomIn className="w-4 h-4 text-white" />
+                        </button>
+                      </>
+                    ) : imageUrl.trim() ? (
+                      <>
+                        <img
+                          src={imageUrl}
+                          alt="Foto"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover cursor-pointer"
+                          onClick={() => setIsPreviewZoomOpen(true)}
+                          onError={(e) => {
+                            (e.target as HTMLElement).style.display = 'none';
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setIsPreviewZoomOpen(true)}
+                          className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white cursor-zoom-in"
+                          title="Ver zoom da foto"
+                        >
+                          <ZoomIn className="w-4 h-4 text-white" />
+                        </button>
+                      </>
+                    ) : hasExistingStoredPhoto && productToEdit ? (
+                      <>
+                        <LazyProductImage
+                          product={productToEdit}
+                          variant="principal"
+                          eager={true}
+                          alt={productToEdit.name}
+                          className="w-full h-full object-cover cursor-pointer"
+                          onClick={() => setIsPreviewZoomOpen(true)}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setIsPreviewZoomOpen(true)}
+                          className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white cursor-zoom-in"
+                          title="Ver zoom da foto"
+                        >
+                          <ZoomIn className="w-4 h-4 text-white" />
+                        </button>
+                      </>
+                    ) : (
+                      <div className="flex flex-col items-center justify-center text-slate-400 dark:text-slate-500">
+                        <Camera className="w-5 h-5 stroke-[1.5]" />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Fila compacta: Câmera, Galeria e Campo de Link na frente */}
+                  <div className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2">
+                    <button
+                      type="button"
+                      id="btn-open-camera-photo"
+                      disabled={isProcessingImage || isSaving}
+                      onClick={() => setIsPhotoCameraOpen(true)}
+                      className="w-9 h-9 sm:w-10 sm:h-10 bg-orange-500 hover:bg-orange-600 active:scale-95 disabled:opacity-50 text-white rounded-xl flex items-center justify-center shrink-0 shadow-2xs transition-all cursor-pointer"
+                      title="Tirar foto com a câmera"
+                    >
+                      <Camera className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
+                    </button>
+
+                    <label
+                      htmlFor="input-upload-product-photo"
+                      className="w-9 h-9 sm:w-10 sm:h-10 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 active:scale-95 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 rounded-xl flex items-center justify-center shrink-0 shadow-2xs transition-all cursor-pointer"
+                      title="Escolher foto da galeria"
+                    >
+                      <Upload className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-slate-600 dark:text-slate-300" />
+                      <input
+                        type="file"
+                        id="input-upload-product-photo"
+                        accept="image/*"
+                        onChange={handleFileUpload}
+                        className="hidden"
+                      />
+                    </label>
+
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        type="url"
+                        id="input-prod-image-url"
+                        value={imageUrl.startsWith('data:') ? '' : imageUrl}
+                        onChange={(e) => {
+                          setPendingProcessedImages((prev) => {
+                            if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+                            return null;
+                          });
+                          setRemoveExistingImage(false);
+                          setImageUrl(e.target.value);
+                        }}
+                        placeholder={
+                          pendingProcessedImages
+                            ? 'Foto WebP pronta para envio'
+                            : hasExistingStoredPhoto
+                            ? 'Foto armazenada no Storage'
+                            : 'Link externo (URL https://...)'
+                        }
+                        className="w-full h-9 sm:h-10 px-3 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-xl focus:outline-hidden focus:ring-1 focus:ring-orange-500 text-slate-700 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 font-medium"
+                      />
+                    </div>
+
+                    {hasAnyPhoto && (
+                      <button
+                        type="button"
+                        id="btn-remove-product-photo"
+                        onClick={() => {
+                          setPendingProcessedImages((prev) => {
+                            if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+                            return null;
+                          });
+                          setImageUrl('');
+                          setRemoveExistingImage(true);
+                        }}
+                        className="w-9 h-9 sm:w-10 sm:h-10 bg-red-50 dark:bg-red-950/60 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                        title="Remover foto"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              )}
-            </div>
 
-            {/* Fila compacta: Câmera, Galeria e Campo de Link na frente */}
-            <div className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2">
-              {/* Botão Câmera (apenas ícone) */}
-              <button
-                type="button"
-                id="btn-open-camera-photo"
-                onClick={() => setIsPhotoCameraOpen(true)}
-                className="w-9 h-9 sm:w-10 sm:h-10 bg-orange-500 hover:bg-orange-600 active:scale-95 text-white rounded-xl flex items-center justify-center shrink-0 shadow-2xs transition-all cursor-pointer"
-                title="Tirar foto com a câmera"
-              >
-                <Camera className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
-              </button>
-
-              {/* Botão Galeria / Arquivo (apenas ícone) */}
-              <label
-                htmlFor="input-upload-product-photo"
-                className="w-9 h-9 sm:w-10 sm:h-10 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 active:scale-95 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 rounded-xl flex items-center justify-center shrink-0 shadow-2xs transition-all cursor-pointer"
-                title="Escolher foto da galeria"
-              >
-                <Upload className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-slate-600 dark:text-slate-300" />
-                <input
-                  type="file"
-                  id="input-upload-product-photo"
-                  accept="image/*"
-                  onChange={handleFileUpload}
-                  className="hidden"
-                />
-              </label>
-
-              {/* Espaço para link de imagem na frente dos 2 ícones */}
-              <div className="relative flex-1 min-w-0">
-                <input
-                  type="url"
-                  id="input-prod-image-url"
-                  value={imageUrl.startsWith('data:') ? '' : imageUrl}
-                  onChange={(e) => setImageUrl(e.target.value)}
-                  placeholder={
-                    imageUrl.startsWith('data:')
-                      ? 'Foto capturada'
-                      : 'Link da imagem (URL https://...)'
-                  }
-                  className="w-full h-9 sm:h-10 px-3 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-xl focus:outline-hidden focus:ring-1 focus:ring-orange-500 text-slate-700 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 font-medium"
-                />
+                {pendingProcessedImages && (
+                  <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 px-1">
+                    WebP otimizada: Miniatura {formatBytesCompact(pendingProcessedImages.processed.thumbBytes)} ({pendingProcessedImages.processed.thumbWidth}x{pendingProcessedImages.processed.thumbHeight}) • Principal {formatBytesCompact(pendingProcessedImages.processed.principalBytes)} ({pendingProcessedImages.processed.principalWidth}x{pendingProcessedImages.processed.principalHeight})
+                  </p>
+                )}
               </div>
-
-              {/* Botão para limpar foto se existir */}
-              {imageUrl && (
-                <button
-                  type="button"
-                  onClick={() => setImageUrl('')}
-                  className="w-9 h-9 sm:w-10 sm:h-10 bg-red-50 dark:bg-red-950/60 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                  title="Remover foto"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          </div>
+            );
+          })()}
 
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -824,8 +986,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       <CameraCaptureModal
         isOpen={isPhotoCameraOpen}
         onClose={() => setIsPhotoCameraOpen(false)}
-        onCapture={(base64) => {
-          setImageUrl(base64);
+        onCapture={(capturedDataUrl) => {
+          applyProcessedPhoto(capturedDataUrl);
         }}
       />
 
@@ -978,18 +1140,20 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       )}
 
       {/* Image Zoom Modal Preview */}
-      {isPreviewZoomOpen && imageUrl && (
-        <ProductImageZoomModal
-          isOpen={isPreviewZoomOpen}
-          onClose={() => setIsPreviewZoomOpen(false)}
-          imageUrl={imageUrl}
-          productName={name || 'Prévia do Produto'}
-          productCode={code}
-          productPrice={typeof price === 'number' ? price : parseCurrencyToNumber(price)}
-          productStock={parseInt(stock, 10) || 0}
-          productUnit={unit}
-        />
-      )}
+      {isPreviewZoomOpen &&
+        (pendingProcessedImages || imageUrl.trim() || (!removeExistingImage && hasProductImage(productToEdit))) && (
+          <ProductImageZoomModal
+            isOpen={isPreviewZoomOpen}
+            onClose={() => setIsPreviewZoomOpen(false)}
+            imageUrl={pendingProcessedImages?.previewUrl || imageUrl.trim() || undefined}
+            product={!pendingProcessedImages && !imageUrl.trim() ? productToEdit : undefined}
+            productName={name || 'Prévia do Produto'}
+            productCode={code}
+            productPrice={typeof price === 'number' ? price : parseCurrencyToNumber(price)}
+            productStock={parseInt(stock, 10) || 0}
+            productUnit={unit}
+          />
+        )}
     </div>
   );
 };
