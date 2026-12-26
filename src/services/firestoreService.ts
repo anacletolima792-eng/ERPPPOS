@@ -398,6 +398,8 @@ export interface ProductsPageParams {
   categoryId?: string;
   searchTerm?: string;
   lowStockOnly?: boolean;
+  searchCursorMode?: 'prefix' | 'scan';
+  searchNamePrefix?: string;
 }
 
 export interface ProductsPageResult {
@@ -406,6 +408,8 @@ export interface ProductsPageResult {
   nextLocalOffset: number;
   hasMore: boolean;
   source: 'firestore' | 'local';
+  searchCursorMode?: 'prefix' | 'scan';
+  searchNamePrefix?: string;
 }
 
 const buildNameSearchVariants = (raw: string): string[] => {
@@ -422,33 +426,91 @@ const buildNameSearchVariants = (raw: string): string[] => {
 const buildCodeSearchVariants = (raw: string): string[] => {
   const trimmed = raw.trim();
   if (!trimmed) return [];
-  const withoutHash = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  const withoutHash = trimmed.replace(/^#+/, '');
   const withHash = `#${withoutHash}`;
-  return Array.from(new Set([trimmed, withHash, withoutHash, withHash.toUpperCase(), withoutHash.toUpperCase()])).filter(Boolean);
+  return Array.from(
+    new Set([trimmed, withHash, withoutHash, withHash.toUpperCase(), withoutHash.toUpperCase()])
+  ).filter(Boolean);
 };
 
 const runBoundedProductQueryWithCategoryFallback = async (
-  buildConstraints: (includeCategory: boolean) => QueryConstraint[],
+  buildConstraints: (
+    includeCategory: boolean,
+    overrideCursor?: QueryDocumentSnapshot<DocumentData> | null,
+    overrideLimit?: number
+  ) => QueryConstraint[],
   categoryId: string,
-  pageSize: number
-): Promise<{ docs: QueryDocumentSnapshot<DocumentData>[]; rawDocsCount: number }> => {
+  pageSize: number,
+  initialCursor: QueryDocumentSnapshot<DocumentData> | null = null
+): Promise<{
+  docs: QueryDocumentSnapshot<DocumentData>[];
+  rawDocsCount: number;
+  usedFallback?: boolean;
+  fallbackLastCursor?: QueryDocumentSnapshot<DocumentData> | null;
+  fallbackExhausted?: boolean;
+}> => {
   const productsRef = getTenantCollection('products');
   const hasCategory = Boolean(categoryId && categoryId !== 'all');
 
   try {
-    const q = query(productsRef, ...buildConstraints(hasCategory));
+    const q = query(productsRef, ...buildConstraints(hasCategory, initialCursor, undefined));
     const snap = await getDocs(q);
-    return { docs: snap.docs, rawDocsCount: snap.docs.length };
+    return { docs: snap.docs, rawDocsCount: snap.docs.length, usedFallback: false };
   } catch (err: any) {
     if (hasCategory && isMissingIndexError(err)) {
       console.warn(
-        '[Firestore] Índice composto com categoryId ainda não criado. Aplicando fallback temporário:',
+        '[Firestore] Índice composto com categoryId ainda não criado. Aplicando varredura paginada:',
         err?.message
       );
-      const qFallback = query(productsRef, ...buildConstraints(false));
-      const snap = await getDocs(qFallback);
-      const filteredDocs = snap.docs.filter((d) => d.data()?.categoryId === categoryId);
-      return { docs: filteredDocs.slice(0, pageSize + 1), rawDocsCount: snap.docs.length };
+      const collected: QueryDocumentSnapshot<DocumentData>[] = [];
+      let scanCursor = initialCursor;
+      let totalRaw = 0;
+      let exhausted = false;
+      const batchLimit = Math.max(pageSize * 3, 150);
+      const MAX_FALLBACK_BATCHES = 20;
+
+      for (let b = 0; b < MAX_FALLBACK_BATCHES; b++) {
+        const qFallback = query(productsRef, ...buildConstraints(false, scanCursor, batchLimit));
+        const snap = await getDocs(qFallback);
+        totalRaw += snap.docs.length;
+
+        if (snap.docs.length === 0) {
+          exhausted = true;
+          break;
+        }
+
+        for (let i = 0; i < snap.docs.length; i++) {
+          const d = snap.docs[i];
+          if (d.data()?.categoryId === categoryId) {
+            collected.push(d);
+            scanCursor = d;
+            if (collected.length >= pageSize + 1) {
+              return {
+                docs: collected,
+                rawDocsCount: totalRaw,
+                usedFallback: true,
+                fallbackLastCursor: collected[pageSize - 1],
+                fallbackExhausted: false,
+              };
+            }
+          } else {
+            scanCursor = d;
+          }
+        }
+
+        if (snap.docs.length < batchLimit) {
+          exhausted = true;
+          break;
+        }
+      }
+
+      return {
+        docs: collected,
+        rawDocsCount: totalRaw,
+        usedFallback: true,
+        fallbackLastCursor: exhausted ? null : scanCursor,
+        fallbackExhausted: exhausted,
+      };
     }
     throw err;
   }
@@ -456,6 +518,7 @@ const runBoundedProductQueryWithCategoryFallback = async (
 
 /**
  * Fetches a single page (default 50) of products from Firestore using deterministic cursors (startAfter + limit).
+ * Supports infinite scroll across full catalog, category filters, low-stock filters, and semantic/code/barcode search.
  * Falls back cleanly to localStorage only when offline/demo and Firestore has no records.
  */
 export const fetchProductsPage = async ({
@@ -465,6 +528,8 @@ export const fetchProductsPage = async ({
   categoryId = 'all',
   searchTerm = '',
   lowStockOnly = false,
+  searchCursorMode = 'prefix',
+  searchNamePrefix,
 }: ProductsPageParams = {}): Promise<ProductsPageResult> => {
   const trimmedSearch = searchTerm.trim();
   const productsRef = getTenantCollection('products');
@@ -498,61 +563,170 @@ export const fetchProductsPage = async ({
   };
 
   try {
-    // 1. SEARCH MODE (Name, Internal Code, Barcode, or Semantic Price Filter)
+    // 1. SEARCH MODE (Name, Internal Code, Barcode, Semantic Price, or Full-Catalog Scan)
     if (trimmedSearch) {
       const parsedSemantic = parseSearchQuery(trimmedSearch);
-      const resultMap = new Map<string, { product: Product; docSnap?: QueryDocumentSnapshot<DocumentData> }>();
 
-      // If paginating subsequent pages of a search result using Firestore cursor
+      // Helper for bounded progressive scan across Firestore (finds middle-word, unaccented, and fuzzy matches across entire catalog)
+      const runProgressiveSearchScan = async (
+        startCursor: QueryDocumentSnapshot<DocumentData> | null,
+        existingMap: Map<string, Product>,
+        maxBatches: number
+      ): Promise<{
+        addedItems: Product[];
+        lastScannedSnap: QueryDocumentSnapshot<DocumentData> | null;
+        exhausted: boolean;
+      }> => {
+        const addedItems: Product[] = [];
+        let scanCursor = startCursor;
+        let lastScannedSnap: QueryDocumentSnapshot<DocumentData> | null = null;
+        let exhausted = false;
+        const scanBatchSize = 200;
+
+        for (let b = 0; b < maxBatches; b++) {
+          const { docs } = await runBoundedProductQueryWithCategoryFallback(
+            (withCat, overrideCursor, overrideLimit) => {
+              const c: QueryConstraint[] = [];
+              if (withCat) c.push(where('categoryId', '==', categoryId));
+              const activeCursor = overrideCursor !== undefined ? overrideCursor : scanCursor;
+              c.push(
+                orderBy('name', 'asc'),
+                orderBy(documentId(), 'asc'),
+                ...(activeCursor ? [startAfter(activeCursor)] : []),
+                limit(overrideLimit || scanBatchSize)
+              );
+              return c;
+            },
+            categoryId,
+            scanBatchSize,
+            scanCursor
+          );
+
+          if (docs.length === 0) {
+            exhausted = true;
+            break;
+          }
+
+          for (let i = 0; i < docs.length; i++) {
+            const d = docs[i];
+            lastScannedSnap = d;
+            scanCursor = d;
+
+            if (existingMap.has(d.id)) continue;
+            const prod = normalizeProduct({ id: d.id, ...d.data() }, i);
+            if (categoryId !== 'all' && prod.categoryId !== categoryId) continue;
+            if (lowStockOnly && prod.stock > prod.minStock) continue;
+
+            if (filterProductsSemantically([prod], trimmedSearch).length > 0) {
+              existingMap.set(prod.id, prod);
+              addedItems.push(prod);
+              if (existingMap.size >= pageSize) {
+                return {
+                  addedItems,
+                  lastScannedSnap,
+                  exhausted: false,
+                };
+              }
+            }
+          }
+
+          if (docs.length < scanBatchSize) {
+            exhausted = true;
+            break;
+          }
+        }
+
+        return {
+          addedItems,
+          lastScannedSnap,
+          exhausted,
+        };
+      };
+
+      // Subsequent pages of search using Firestore cursor
       if (cursor) {
-        const primaryVariant = buildNameSearchVariants(trimmedSearch)[0] || trimmedSearch;
-        const { docs } = await runBoundedProductQueryWithCategoryFallback(
-          (withCat) => {
-            const c: QueryConstraint[] = [];
-            if (withCat) c.push(where('categoryId', '==', categoryId));
-            c.push(
-              where('name', '>=', primaryVariant),
-              where('name', '<=', primaryVariant + '\uf8ff'),
-              orderBy('name', 'asc'),
-              orderBy(documentId(), 'asc'),
-              startAfter(cursor),
-              limit(pageSize + 1)
-            );
-            return c;
-          },
-          categoryId,
-          pageSize
-        );
+        if (searchCursorMode === 'scan') {
+          const scanMap = new Map<string, Product>();
+          const { addedItems, lastScannedSnap, exhausted } = await runProgressiveSearchScan(
+            cursor,
+            scanMap,
+            10
+          );
+          const cached = cacheProductsList(addedItems);
+          return {
+            items: cached,
+            lastDoc: !exhausted && lastScannedSnap ? lastScannedSnap : null,
+            nextLocalOffset: 0,
+            hasMore: !exhausted && Boolean(lastScannedSnap),
+            source: 'firestore',
+            searchCursorMode: 'scan',
+          };
+        }
 
-        const hasMore = docs.length > pageSize;
+        const activePrefix = searchNamePrefix || buildNameSearchVariants(trimmedSearch)[0] || trimmedSearch;
+        const { docs, usedFallback, fallbackLastCursor, fallbackExhausted } =
+          await runBoundedProductQueryWithCategoryFallback(
+            (withCat, overrideCursor, overrideLimit) => {
+              const c: QueryConstraint[] = [];
+              if (withCat) c.push(where('categoryId', '==', categoryId));
+              const activeCursor = overrideCursor !== undefined ? overrideCursor : cursor;
+              c.push(
+                where('name', '>=', activePrefix),
+                where('name', '<=', activePrefix + '\uf8ff'),
+                orderBy('name', 'asc'),
+                orderBy(documentId(), 'asc'),
+                ...(activeCursor ? [startAfter(activeCursor)] : []),
+                limit(overrideLimit || pageSize + 1)
+              );
+              return c;
+            },
+            categoryId,
+            pageSize,
+            cursor
+          );
+
+        const hasMore = usedFallback ? !fallbackExhausted && docs.length > pageSize : docs.length > pageSize;
         const pageDocs = docs.slice(0, pageSize);
         let items = pageDocs.map((d, idx) => normalizeProduct({ id: d.id, ...d.data() }, idx));
         if (lowStockOnly) {
           items = items.filter((p) => p.stock <= p.minStock);
         }
         cacheProductsList(items);
+
+        const nextDoc = hasMore
+          ? usedFallback
+            ? fallbackLastCursor || (pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null)
+            : pageDocs.length > 0
+            ? pageDocs[pageDocs.length - 1]
+            : null
+          : null;
+
         return {
           items,
-          lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+          lastDoc: nextDoc,
           nextLocalOffset: 0,
-          hasMore,
+          hasMore: hasMore && Boolean(nextDoc),
           source: 'firestore',
+          searchCursorMode: 'prefix',
+          searchNamePrefix: activePrefix,
         };
       }
 
-      // Page 1 of search: query name variants, code variants, and barcode in parallel (strictly bounded)
+      // Page 1 of search: query name variants, code variants, barcode, and semantic price in parallel
+      const resultMap = new Map<string, Product>();
       const queryPromises: Array<Promise<{ type: string; docs: QueryDocumentSnapshot<DocumentData>[] }>> = [];
 
       // 1a. Semantic price queries if detected (e.g. "> 50" or "< 100")
       if (parsedSemantic.minAmount !== undefined || parsedSemantic.maxAmount !== undefined) {
         queryPromises.push(
           runBoundedProductQueryWithCategoryFallback(
-            (withCat) => {
+            (withCat, overrideCursor, overrideLimit) => {
               const c: QueryConstraint[] = [];
               if (withCat) c.push(where('categoryId', '==', categoryId));
               if (parsedSemantic.minAmount !== undefined) c.push(where('price', '>=', parsedSemantic.minAmount));
               if (parsedSemantic.maxAmount !== undefined) c.push(where('price', '<=', parsedSemantic.maxAmount));
-              c.push(orderBy('price', 'asc'), orderBy(documentId(), 'asc'), limit(pageSize + 1));
+              if (overrideCursor) c.push(startAfter(overrideCursor));
+              c.push(orderBy('price', 'asc'), orderBy(documentId(), 'asc'), limit(overrideLimit || pageSize + 1));
               return c;
             },
             categoryId,
@@ -577,11 +751,11 @@ export const fetchProductsPage = async ({
           .then((snap) => ({ type: 'barcode_exact', docs: snap.docs }))
       );
 
-      // 1c. Barcode prefix range match (when numeric or >= 3 chars)
+      // 1c. Barcode prefix range match
       if (/^[0-9A-Za-z-]+$/.test(tokenQuery) && tokenQuery.length >= 2) {
         queryPromises.push(
           runBoundedProductQueryWithCategoryFallback(
-            (withCat) => {
+            (withCat, overrideCursor, overrideLimit) => {
               const c: QueryConstraint[] = [];
               if (withCat) c.push(where('categoryId', '==', categoryId));
               c.push(
@@ -589,7 +763,8 @@ export const fetchProductsPage = async ({
                 where('barcode', '<=', tokenQuery + '\uf8ff'),
                 orderBy('barcode', 'asc'),
                 orderBy(documentId(), 'asc'),
-                limit(pageSize)
+                ...(overrideCursor ? [startAfter(overrideCursor)] : []),
+                limit(overrideLimit || pageSize)
               );
               return c;
             },
@@ -601,12 +776,12 @@ export const fetchProductsPage = async ({
         );
       }
 
-      // 1d. Internal Code (`code`) prefix/exact queries
+      // 1d. Internal Code (`code`) prefix/exact queries (with & without #)
       const codeVariants = buildCodeSearchVariants(tokenQuery);
-      for (const codeVar of codeVariants.slice(0, 2)) {
+      for (const codeVar of codeVariants.slice(0, 3)) {
         queryPromises.push(
           runBoundedProductQueryWithCategoryFallback(
-            (withCat) => {
+            (withCat, overrideCursor, overrideLimit) => {
               const c: QueryConstraint[] = [];
               if (withCat) c.push(where('categoryId', '==', categoryId));
               c.push(
@@ -614,7 +789,8 @@ export const fetchProductsPage = async ({
                 where('code', '<=', codeVar + '\uf8ff'),
                 orderBy('code', 'asc'),
                 orderBy(documentId(), 'asc'),
-                limit(pageSize)
+                ...(overrideCursor ? [startAfter(overrideCursor)] : []),
+                limit(overrideLimit || pageSize)
               );
               return c;
             },
@@ -626,14 +802,18 @@ export const fetchProductsPage = async ({
         );
       }
 
-      // 1e. Name prefix queries (TitleCase, exact typed, sentence, uppercase, lowercase)
+      // 1e. Name prefix queries (typed, TitleCase, sentence, uppercase, lowercase)
       const nameVariants = buildNameSearchVariants(tokenQuery);
-      let primaryNameDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+      let winningNameVariant: string | undefined;
+      let winningNameDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+      let winningNameCursor: QueryDocumentSnapshot<DocumentData> | null = null;
+      let winningNameHasMore = false;
+
       for (let i = 0; i < nameVariants.length; i++) {
         const nameVar = nameVariants[i];
         queryPromises.push(
           runBoundedProductQueryWithCategoryFallback(
-            (withCat) => {
+            (withCat, overrideCursor, overrideLimit) => {
               const c: QueryConstraint[] = [];
               if (withCat) c.push(where('categoryId', '==', categoryId));
               c.push(
@@ -641,16 +821,39 @@ export const fetchProductsPage = async ({
                 where('name', '<=', nameVar + '\uf8ff'),
                 orderBy('name', 'asc'),
                 orderBy(documentId(), 'asc'),
-                limit(pageSize + 1)
+                ...(overrideCursor ? [startAfter(overrideCursor)] : []),
+                limit(overrideLimit || pageSize + 1)
               );
               return c;
             },
             categoryId,
             pageSize
           )
-            .catch(() => ({ docs: [] as QueryDocumentSnapshot<DocumentData>[] }))
+            .catch(() => ({
+              docs: [] as QueryDocumentSnapshot<DocumentData>[],
+              usedFallback: false,
+              fallbackLastCursor: null,
+              fallbackExhausted: true,
+            }))
             .then((r) => {
-              if (i === 0) primaryNameDocs = r.docs;
+              const hasMoreThis = r.usedFallback
+                ? !r.fallbackExhausted && r.docs.length > pageSize
+                : r.docs.length > pageSize;
+              if (
+                r.docs.length > winningNameDocs.length ||
+                (hasMoreThis && !winningNameHasMore)
+              ) {
+                winningNameVariant = nameVar;
+                winningNameDocs = r.docs;
+                winningNameHasMore = hasMoreThis;
+                winningNameCursor = hasMoreThis
+                  ? r.usedFallback
+                    ? r.fallbackLastCursor || (r.docs.length >= pageSize ? r.docs[pageSize - 1] : null)
+                    : r.docs.length >= pageSize
+                    ? r.docs[pageSize - 1]
+                    : null
+                  : null;
+              }
               return { type: 'name', docs: r.docs };
             })
         );
@@ -662,17 +865,74 @@ export const fetchProductsPage = async ({
         docs.forEach((docSnap) => {
           if (!resultMap.has(docSnap.id)) {
             const prod = normalizeProduct({ id: docSnap.id, ...docSnap.data() });
-            resultMap.set(docSnap.id, { product: prod, docSnap });
+            resultMap.set(docSnap.id, prod);
           }
         });
       });
 
-      // Also check already-cached products in memory (0 extra reads) for partial/middle-word/fuzzy hits
-      if (productMemoryCache.size > 0) {
-        const cachedMatches = filterProductsSemantically(Array.from(productMemoryCache.values()), trimmedSearch);
+      // Apply category, lowStock & semantic price post-filters on prefix results
+      for (const [id, p] of Array.from(resultMap.entries())) {
+        if (categoryId && categoryId !== 'all' && p.categoryId !== categoryId) {
+          resultMap.delete(id);
+          continue;
+        }
+        if (lowStockOnly && p.stock > p.minStock) {
+          resultMap.delete(id);
+          continue;
+        }
+        if (parsedSemantic.minAmount !== undefined && p.price < parsedSemantic.minAmount) {
+          resultMap.delete(id);
+          continue;
+        }
+        if (parsedSemantic.maxAmount !== undefined && p.price > parsedSemantic.maxAmount) {
+          resultMap.delete(id);
+        }
+      }
+
+      // If fast indexed prefix/code/barcode queries already found a full page with a valid prefix cursor
+      if (winningNameHasMore && winningNameCursor) {
+        const items = Array.from(resultMap.values()).sort((a, b) => {
+          const cmp = (a.name || '').localeCompare(b.name || '', 'pt-BR');
+          return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+        });
+        const sliced = cacheProductsList(items.slice(0, pageSize));
+        return {
+          items: sliced,
+          lastDoc: winningNameCursor,
+          nextLocalOffset: 0,
+          hasMore: true,
+          source: 'firestore',
+          searchCursorMode: 'prefix',
+          searchNamePrefix: winningNameVariant,
+        };
+      }
+
+      // If fast queries found fewer than pageSize matches, run progressive scan across Firestore
+      // so middle-word, unaccented, or fuzzy terms still search ALL products (not only loaded ones)
+      let scanLastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+      let scanExhausted = true;
+      if (resultMap.size < pageSize) {
+        let scanCursor: QueryDocumentSnapshot<DocumentData> | null = null;
+        for (let pass = 0; pass < 4; pass++) {
+          const scanResult = await runProgressiveSearchScan(scanCursor, resultMap, 12);
+          scanLastDoc = scanResult.lastScannedSnap;
+          scanExhausted = scanResult.exhausted;
+          scanCursor = scanResult.lastScannedSnap;
+          if (scanExhausted || resultMap.size > 0 || !scanCursor) break;
+        }
+      }
+
+      // Also check cached products in memory for semantic matches when local fallback might apply
+      if (productMemoryCache.size > 0 && resultMap.size === 0 && scanExhausted) {
+        const cachedMatches = filterProductsSemantically(
+          Array.from(productMemoryCache.values()),
+          trimmedSearch
+        );
         cachedMatches.forEach((prod) => {
+          if (categoryId && categoryId !== 'all' && prod.categoryId !== categoryId) return;
+          if (lowStockOnly && prod.stock > prod.minStock) return;
           if (!resultMap.has(prod.id)) {
-            resultMap.set(prod.id, { product: prod });
+            resultMap.set(prod.id, prod);
           }
         });
       }
@@ -682,39 +942,22 @@ export const fetchProductsPage = async ({
         return serveLocalFallback();
       }
 
-      let items = Array.from(resultMap.values()).map((entry) => entry.product);
-
-      // Apply category & lowStock & semantic price post-filters to keep all active filters intact
-      if (categoryId && categoryId !== 'all') {
-        items = items.filter((p) => p.categoryId === categoryId);
-      }
-      if (lowStockOnly) {
-        items = items.filter((p) => p.stock <= p.minStock);
-      }
-      if (parsedSemantic.minAmount !== undefined) {
-        items = items.filter((p) => p.price >= parsedSemantic.minAmount!);
-      }
-      if (parsedSemantic.maxAmount !== undefined) {
-        items = items.filter((p) => p.price <= parsedSemantic.maxAmount!);
-      }
-
-      items.sort((a, b) => {
+      const items = Array.from(resultMap.values()).sort((a, b) => {
         const cmp = (a.name || '').localeCompare(b.name || '', 'pt-BR');
         return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
       });
 
-      const hasMorePrimary = primaryNameDocs.length > pageSize;
-      const sliced = cacheProductsList(items.slice(0, pageSize));
-
-      const lastPrimarySnap =
-        hasMorePrimary && primaryNameDocs.length >= pageSize ? primaryNameDocs[pageSize - 1] : null;
+      const hasMoreScan = !scanExhausted && Boolean(scanLastDoc);
+      const finalItems = cacheProductsList(hasMoreScan ? items.slice(0, pageSize) : items);
 
       return {
-        items: sliced,
-        lastDoc: lastPrimarySnap,
+        items: finalItems,
+        lastDoc: hasMoreScan ? scanLastDoc : null,
         nextLocalOffset: 0,
-        hasMore: hasMorePrimary || items.length > pageSize,
+        hasMore: hasMoreScan,
         source: 'firestore',
+        searchCursorMode: hasMoreScan ? 'scan' : 'prefix',
+        searchNamePrefix: winningNameVariant,
       };
     }
 
@@ -723,25 +966,28 @@ export const fetchProductsPage = async ({
       const collected: Product[] = [];
       let scanCursor = cursor;
       let lastScannedSnap: QueryDocumentSnapshot<DocumentData> | null = null;
+      let pageEndSnap: QueryDocumentSnapshot<DocumentData> | null = null;
       let exhausted = false;
       const MAX_BATCHES = 5;
 
       for (let b = 0; b < MAX_BATCHES; b++) {
         const batchSize = Math.max(pageSize * 2, 100);
         const { docs } = await runBoundedProductQueryWithCategoryFallback(
-          (withCat) => {
+          (withCat, overrideCursor, overrideLimit) => {
             const c: QueryConstraint[] = [];
             if (withCat) c.push(where('categoryId', '==', categoryId));
+            const activeCursor = overrideCursor !== undefined ? overrideCursor : scanCursor;
             c.push(
               orderBy('stock', 'asc'),
               orderBy(documentId(), 'asc'),
-              ...(scanCursor ? [startAfter(scanCursor)] : []),
-              limit(batchSize)
+              ...(activeCursor ? [startAfter(activeCursor)] : []),
+              limit(overrideLimit || batchSize)
             );
             return c;
           },
           categoryId,
-          batchSize
+          batchSize,
+          scanCursor
         );
 
         if (docs.length === 0) {
@@ -752,14 +998,22 @@ export const fetchProductsPage = async ({
         for (let i = 0; i < docs.length; i++) {
           const d = docs[i];
           const prod = normalizeProduct({ id: d.id, ...d.data() }, i);
-          if (categoryId !== 'all' && prod.categoryId !== categoryId) continue;
+          if (categoryId !== 'all' && prod.categoryId !== categoryId) {
+            scanCursor = d;
+            continue;
+          }
 
           if (prod.stock <= prod.minStock) {
             collected.push(prod);
-            lastScannedSnap = d;
+            scanCursor = d;
+            if (collected.length <= pageSize) {
+              pageEndSnap = d;
+              lastScannedSnap = d;
+            }
             if (collected.length >= pageSize + 1) break;
           } else {
             lastScannedSnap = d;
+            scanCursor = d;
           }
         }
 
@@ -768,58 +1022,69 @@ export const fetchProductsPage = async ({
           exhausted = true;
           break;
         }
-        scanCursor = docs[docs.length - 1];
       }
 
       if (collected.length === 0 && !cursor && getStoredProducts().length > 0) {
         return serveLocalFallback();
       }
 
-      const hasMore = !exhausted && collected.length > pageSize;
+      const hasMore = !exhausted && (collected.length > pageSize || Boolean(lastScannedSnap));
       const pageItems = cacheProductsList(collected.slice(0, pageSize));
+      const nextCursor = hasMore ? (collected.length > pageSize ? pageEndSnap : lastScannedSnap) : null;
 
       return {
         items: pageItems,
-        lastDoc: lastScannedSnap,
+        lastDoc: nextCursor,
         nextLocalOffset: 0,
-        hasMore,
+        hasMore: hasMore && Boolean(nextCursor),
         source: 'firestore',
       };
     }
 
-    // 3. STANDARD DETERMINISTIC PAGINATED BROWSE (limit 50 + startAfter)
-    const { docs } = await runBoundedProductQueryWithCategoryFallback(
-      (withCat) => {
-        const c: QueryConstraint[] = [];
-        if (withCat) c.push(where('categoryId', '==', categoryId));
-        c.push(
-          orderBy('name', 'asc'),
-          orderBy(documentId(), 'asc'),
-          ...(cursor ? [startAfter(cursor)] : []),
-          limit(pageSize + 1)
-        );
-        return c;
-      },
-      categoryId,
-      pageSize
-    );
+    // 3. STANDARD DETERMINISTIC PAGINATED BROWSE & CATEGORY FILTER (limit 50 + startAfter)
+    const { docs, usedFallback, fallbackLastCursor, fallbackExhausted } =
+      await runBoundedProductQueryWithCategoryFallback(
+        (withCat, overrideCursor, overrideLimit) => {
+          const c: QueryConstraint[] = [];
+          if (withCat) c.push(where('categoryId', '==', categoryId));
+          const activeCursor = overrideCursor !== undefined ? overrideCursor : cursor;
+          c.push(
+            orderBy('name', 'asc'),
+            orderBy(documentId(), 'asc'),
+            ...(activeCursor ? [startAfter(activeCursor)] : []),
+            limit(overrideLimit || pageSize + 1)
+          );
+          return c;
+        },
+        categoryId,
+        pageSize,
+        cursor
+      );
 
     // If Firestore returned 0 docs on page 1 AND local storage has fallback items (demo/offline)
     if (docs.length === 0 && !cursor && getStoredProducts().length > 0) {
       return serveLocalFallback();
     }
 
-    const hasMore = docs.length > pageSize;
+    const hasMore = usedFallback ? !fallbackExhausted && docs.length > pageSize : docs.length > pageSize;
     const pageDocs = docs.slice(0, pageSize);
     const items = cacheProductsList(
       pageDocs.map((d, idx) => normalizeProduct({ id: d.id, ...d.data() }, idx))
     );
 
+    const nextCursor = hasMore
+      ? usedFallback
+        ? fallbackLastCursor || (pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null)
+        : pageDocs.length > 0
+        ? pageDocs[pageDocs.length - 1]
+        : null
+      : null;
+
     return {
       items,
-      lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+      lastDoc: nextCursor,
       nextLocalOffset: 0,
-      hasMore,
+      hasMore: hasMore && Boolean(nextCursor),
       source: 'firestore',
     };
   } catch (err) {

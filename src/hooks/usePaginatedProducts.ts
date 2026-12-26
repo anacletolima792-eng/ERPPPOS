@@ -19,6 +19,8 @@ export interface UsePaginatedProductsOptions {
 interface PageCursorEntry {
   cursor: QueryDocumentSnapshot<DocumentData> | null;
   localOffset: number;
+  searchCursorMode?: 'prefix' | 'scan';
+  searchNamePrefix?: string;
 }
 
 export function usePaginatedProducts({
@@ -38,15 +40,13 @@ export function usePaginatedProducts({
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>(initialCategoryId);
   const [filterLowStockOnly, setFilterLowStockOnly] = useState<boolean>(initialLowStockOnly);
 
-  const [pageNumber, setPageNumber] = useState<number>(1);
   const [hasMore, setHasMore] = useState<boolean>(false);
   const [source, setSource] = useState<'firestore' | 'local'>('firestore');
 
-  // Cursor stack for deterministic forward/backward pagination
-  const currentCursorRef = useRef<PageCursorEntry>({ cursor: null, localOffset: 0 });
+  // Cursor state & synchronous lock for deterministic infinite scroll (startAfter + limit)
   const nextCursorRef = useRef<PageCursorEntry>({ cursor: null, localOffset: 0 });
-  const pageHistoryRef = useRef<PageCursorEntry[]>([]);
   const requestIdRef = useRef<number>(0);
+  const loadingMoreLockRef = useRef<boolean>(false);
 
   // Debounce search input (immediate when cleared)
   useEffect(() => {
@@ -76,27 +76,27 @@ export function usePaginatedProducts({
     [selectedCategoryId, filterLowStockOnly, debouncedSearchTerm]
   );
 
-  // Fetch exact count for header / dropdown / pagination summary (server aggregation)
-  const refreshCount = useCallback(
-    async (categoryId: string) => {
-      try {
-        const countVal = await fetchProductsCount(categoryId);
-        setTotalCount(countVal);
-      } catch {
-        // ignore count error
-      }
-    },
-    []
-  );
+  // Fetch exact count for CategoryDropdown server aggregation
+  const refreshCount = useCallback(async (categoryId: string) => {
+    try {
+      const countVal = await fetchProductsCount(categoryId);
+      setTotalCount(countVal);
+    } catch {
+      // ignore count error
+    }
+  }, []);
 
   const loadPage = useCallback(
-    async (entry: PageCursorEntry, targetPageNum: number, append = false) => {
+    async (entry: PageCursorEntry, append = false) => {
       const reqId = ++requestIdRef.current;
 
       if (append) {
+        loadingMoreLockRef.current = true;
         setLoadingMore(true);
       } else {
+        loadingMoreLockRef.current = false;
         setLoading(true);
+        setLoadingMore(false);
       }
 
       try {
@@ -107,6 +107,8 @@ export function usePaginatedProducts({
           categoryId: selectedCategoryId,
           searchTerm: debouncedSearchTerm,
           lowStockOnly: filterLowStockOnly,
+          searchCursorMode: entry.searchCursorMode,
+          searchNamePrefix: entry.searchNamePrefix,
         });
 
         // Ignore stale out-of-order responses
@@ -116,27 +118,34 @@ export function usePaginatedProducts({
           setProducts((prev) => {
             const existingIds = new Set(prev.map((item) => item.id));
             const uniqueNew = res.items.filter((item) => !existingIds.has(item.id));
+            if (uniqueNew.length === 0) return prev;
             return [...prev, ...uniqueNew];
           });
         } else {
           setProducts(res.items);
-          currentCursorRef.current = entry;
-          setPageNumber(targetPageNum);
         }
+
+        const canContinue =
+          res.source === 'local' ? res.hasMore : Boolean(res.hasMore && res.lastDoc);
 
         nextCursorRef.current = {
           cursor: res.lastDoc,
           localOffset: res.nextLocalOffset,
+          searchCursorMode: res.searchCursorMode,
+          searchNamePrefix: res.searchNamePrefix,
         };
-        setHasMore(res.hasMore);
+        setHasMore(canContinue);
         setSource(res.source);
-      } catch (err) {
-        if (reqId === requestIdRef.current && !append) {
-          setProducts([]);
+      } catch {
+        if (reqId === requestIdRef.current) {
+          if (!append) {
+            setProducts([]);
+          }
           setHasMore(false);
         }
       } finally {
         if (reqId === requestIdRef.current) {
+          loadingMoreLockRef.current = false;
           setLoading(false);
           setLoadingMore(false);
         }
@@ -145,15 +154,13 @@ export function usePaginatedProducts({
     [pageSize, selectedCategoryId, debouncedSearchTerm, filterLowStockOnly]
   );
 
-  // Reset to page 1 whenever filters or tenant change
+  // Reset list & load initial 50 items whenever filters or tenant change
   useEffect(() => {
-    pageHistoryRef.current = [];
-    currentCursorRef.current = { cursor: null, localOffset: 0 };
     nextCursorRef.current = { cursor: null, localOffset: 0 };
-    loadPage({ cursor: null, localOffset: 0 }, 1, false);
+    loadPage({ cursor: null, localOffset: 0 }, false);
   }, [companyId, selectedCategoryId, debouncedSearchTerm, filterLowStockOnly, loadPage]);
 
-  // Refresh total product count when category or tenant changes (not on search keystrokes)
+  // Refresh total product count when category or tenant changes (used by CategoryDropdown)
   useEffect(() => {
     if (!companyId) return;
     refreshCount(selectedCategoryId);
@@ -166,8 +173,7 @@ export function usePaginatedProducts({
         setProducts([]);
         setTotalCount(0);
         setHasMore(false);
-        setPageNumber(1);
-        pageHistoryRef.current = [];
+        nextCursorRef.current = { cursor: null, localOffset: 0 };
         return;
       }
 
@@ -177,7 +183,7 @@ export function usePaginatedProducts({
           setTotalCount((prev) => (prev !== null ? prev + 1 : 1));
         }
 
-        if (matchesCurrentFilters(created) && pageNumber === 1) {
+        if (matchesCurrentFilters(created)) {
           setProducts((prev) => {
             if (prev.some((p) => p.id === created.id)) {
               return prev.map((p) => (p.id === created.id ? created : p));
@@ -205,7 +211,7 @@ export function usePaginatedProducts({
           if (exists && stillMatches) {
             return prev.map((p) => (p.id === updated.id ? updated : p));
           }
-          if (!exists && stillMatches && pageNumber === 1) {
+          if (!exists && stillMatches) {
             const next = [updated, ...prev];
             next.sort((a, b) => {
               const cmp = (a.name || '').localeCompare(b.name || '', 'pt-BR');
@@ -243,35 +249,16 @@ export function usePaginatedProducts({
     });
 
     return () => unsubscribe();
-  }, [matchesCurrentFilters, pageNumber, selectedCategoryId]);
-
-  const goToNextPage = useCallback(() => {
-    if (!hasMore || loading || loadingMore) return;
-    pageHistoryRef.current = [...pageHistoryRef.current, currentCursorRef.current];
-    loadPage(nextCursorRef.current, pageNumber + 1, false);
-  }, [hasMore, loading, loadingMore, loadPage, pageNumber]);
-
-  const goToPrevPage = useCallback(() => {
-    if (pageHistoryRef.current.length === 0 || loading || loadingMore) return;
-    const history = [...pageHistoryRef.current];
-    const prevEntry = history.pop()!;
-    pageHistoryRef.current = history;
-    loadPage(prevEntry, Math.max(1, pageNumber - 1), false);
-  }, [loading, loadingMore, loadPage, pageNumber]);
-
-  const goToFirstPage = useCallback(() => {
-    pageHistoryRef.current = [];
-    loadPage({ cursor: null, localOffset: 0 }, 1, false);
-  }, [loadPage]);
+  }, [matchesCurrentFilters, selectedCategoryId]);
 
   const loadMoreProgressive = useCallback(() => {
-    if (!hasMore || loading || loadingMore) return;
-    loadPage(nextCursorRef.current, pageNumber, true);
-  }, [hasMore, loading, loadingMore, loadPage, pageNumber]);
+    if (!hasMore || loading || loadingMore || loadingMoreLockRef.current) return;
+    loadPage(nextCursorRef.current, true);
+  }, [hasMore, loading, loadingMore, loadPage]);
 
   const refresh = useCallback(() => {
-    pageHistoryRef.current = [];
-    loadPage({ cursor: null, localOffset: 0 }, 1, false);
+    nextCursorRef.current = { cursor: null, localOffset: 0 };
+    loadPage({ cursor: null, localOffset: 0 }, false);
     refreshCount(selectedCategoryId);
   }, [loadPage, refreshCount, selectedCategoryId]);
 
@@ -294,15 +281,11 @@ export function usePaginatedProducts({
     setSelectedCategoryId,
     filterLowStockOnly,
     setFilterLowStockOnly,
-    pageNumber,
     hasMore,
-    hasPrevious: pageHistoryRef.current.length > 0,
     source,
-    goToNextPage,
-    goToPrevPage,
-    goToFirstPage,
     loadMoreProgressive,
     refresh,
     resetFilters,
   };
 }
+

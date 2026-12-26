@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Package,
   Plus,
@@ -11,12 +11,10 @@ import {
   ZoomIn,
   X,
   AlertTriangle,
-  ChevronLeft,
-  ChevronRight,
   Loader2,
 } from 'lucide-react';
 import { Product, Category } from '../types';
-import { formatCurrency } from '../utils/formatters';
+import { formatCurrency, formatProductCode } from '../utils/formatters';
 import {
   deleteProduct,
   fetchLowStockSummary,
@@ -45,20 +43,18 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ categories }) => {
 
   const {
     products,
-    totalCount,
     loading,
     loadingMore,
     searchTerm,
     setSearchTerm,
+    debouncedSearchTerm,
     filterLowStockOnly,
     setFilterLowStockOnly,
-    pageNumber,
     hasMore,
-    hasPrevious,
-    goToNextPage,
-    goToPrevPage,
     loadMoreProgressive,
   } = usePaginatedProducts({ pageSize: 50 });
+
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const [lowStockCount, setLowStockCount] = useState<number>(0);
   const [lowStockHasMore, setLowStockHasMore] = useState<boolean>(false);
@@ -163,19 +159,35 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ categories }) => {
     }
   };
 
+  // Volta ao topo apenas quando muda busca ou filtro de estoque baixo
   useEffect(() => {
     if (typeof window !== 'undefined') {
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
-  }, [pageNumber]);
+  }, [debouncedSearchTerm, filterLowStockOnly]);
 
-  const handlePrevPageClick = () => {
-    goToPrevPage();
-  };
+  // Rolagem infinita automática com IntersectionObserver
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || !hasMore) return;
+    if (typeof IntersectionObserver === 'undefined') return;
 
-  const handleNextPageClick = () => {
-    goToNextPage();
-  };
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting) && hasMore && !loading && !loadingMore) {
+          loadMoreProgressive();
+        }
+      },
+      {
+        root: null,
+        rootMargin: '650px 0px',
+        threshold: 0,
+      }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMore, loading, loadingMore, loadMoreProgressive, products.length]);
 
   const renderProductRow = useCallback(
     (p: Product) => {
@@ -189,7 +201,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ categories }) => {
             {/* Image Column with Product Code badge directly above it */}
             <div className="flex flex-col items-center shrink-0">
               <span className="text-[10px] font-mono font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 leading-none mb-1 shadow-2xs">
-                {p.code}
+                {formatProductCode(p.code)}
               </span>
               {(() => {
                 const prodHasImg = hasProductImage(p);
@@ -452,7 +464,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ categories }) => {
             <div className="py-12 text-center space-y-2">
               <div className="w-8 h-8 border-3 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
               <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                Carregando página do estoque...
+                Carregando...
               </p>
             </div>
           ) : products.length === 0 ? (
@@ -494,59 +506,24 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ categories }) => {
           )}
         </div>
 
-        {/* Pagination & Progressive Loading Bar */}
-        {products.length > 0 && (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-4 py-3 shadow-2xs flex flex-col sm:flex-row items-center justify-between gap-3">
-            <div className="text-xs text-slate-600 dark:text-slate-400 font-medium text-center sm:text-left">
-              Exibindo <strong className="text-slate-900 dark:text-slate-100">{products.length}</strong>{' '}
-              {products.length === 1 ? 'produto' : 'produtos'}
-              {totalCount !== null && !searchTerm && !filterLowStockOnly && (
-                <>
-                  {' '}
-                  de <strong className="text-slate-900 dark:text-slate-100">{totalCount}</strong> cadastrados
-                </>
-              )}{' '}
-              • <span className="font-bold text-blue-600 dark:text-blue-400">Página {pageNumber}</span>
+        {/* Infinite Scroll Sentinel & Loading State */}
+        <div ref={loadMoreSentinelRef} id="inventory-infinite-scroll-sentinel" className="h-1 w-full" aria-hidden="true" />
+        <div
+          className={`min-h-[40px] flex items-center justify-center transition-opacity duration-200 ${
+            loadingMore ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+          aria-live="polite"
+        >
+          {loadingMore && (
+            <div
+              id="inventory-infinite-loading"
+              className="py-2 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-medium"
+            >
+              <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
+              <span>Carregando...</span>
             </div>
-
-            <div className="flex items-center gap-2 flex-wrap justify-center">
-              <button
-                type="button"
-                id="btn-inventory-prev-page"
-                onClick={handlePrevPageClick}
-                disabled={!hasPrevious || loading || loadingMore}
-                className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 dark:text-slate-200 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer border border-slate-200 dark:border-slate-700"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span>Anterior</span>
-              </button>
-
-              {hasMore && (
-                <button
-                  type="button"
-                  id="btn-inventory-load-more"
-                  onClick={loadMoreProgressive}
-                  disabled={loading || loadingMore}
-                  className="px-3 py-1.5 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 disabled:opacity-50 text-blue-700 dark:text-blue-300 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer border border-blue-200 dark:border-blue-800"
-                >
-                  {loadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{loadingMore ? 'Carregando...' : 'Carregar +50'}</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                id="btn-inventory-next-page"
-                onClick={handleNextPageClick}
-                disabled={!hasMore || loading || loadingMore}
-                className="px-3 py-1.5 bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed text-white dark:text-slate-900 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
-              >
-                <span>Próxima</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
+          )}
+        </div>
       </main>
 
       <ProductFormModal
@@ -579,7 +556,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ categories }) => {
         isOpen={Boolean(productToDelete)}
         title="Excluir Produto"
         message="Tem certeza de que deseja remover permanentemente este produto do estoque?"
-        itemName={productToDelete ? `${productToDelete.name} (${productToDelete.code})` : undefined}
+        itemName={productToDelete ? `${productToDelete.name} (${formatProductCode(productToDelete.code)})` : undefined}
         confirmText="Sim, Excluir"
         cancelText="Cancelar"
         isLoading={isDeletingProduct}

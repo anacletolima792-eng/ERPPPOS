@@ -8,7 +8,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { Product, Category } from '../types';
-import { formatCurrency } from '../utils/formatters';
+import { formatCurrency, formatProductCode } from '../utils/formatters';
 import { filterProductsSemantically } from '../utils/semanticSearch';
 import {
   adjustProductStock,
@@ -291,7 +291,7 @@ export const LowStockProductsModal: React.FC<LowStockProductsModalProps> = ({
                     {/* Image Column with Product Code badge directly above it */}
                     <div className="flex flex-col items-center shrink-0">
                       <span className="text-[10px] font-mono font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 leading-none mb-1 shadow-2xs">
-                        {p.code}
+                        {formatProductCode(p.code)}
                       </span>
                       <div className="w-12 h-12 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 overflow-hidden shadow-2xs">
                         {hasProductImage(p) ? (

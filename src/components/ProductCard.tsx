@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Package, Plus, Check, ZoomIn } from 'lucide-react';
 import { Product } from '../types';
-import { formatCurrency } from '../utils/formatters';
+import { formatCurrency, formatProductCode } from '../utils/formatters';
 import { useCart } from '../hooks/useCart';
 import { QuantityStepper } from './QuantityStepper';
 import { ProductImageZoomModal } from './ProductImageZoomModal';
@@ -55,7 +55,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelectProdu
             {/* Product ID / Code Above Image */}
             <div className="flex items-center justify-between mb-1.5 leading-none">
               <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200/90 dark:border-slate-700 shadow-2xs">
-                #{product.code}
+                {formatProductCode(product.code)}
               </span>
               {product.categoryName && (
                 <span className="text-[10px] text-slate-400 dark:text-slate-500 font-medium truncate max-w-[90px]">
@@ -164,7 +164,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelectProdu
           {/* Image Column with Product Code badge above it */}
           <div className="flex flex-col items-center shrink-0">
             <span className="text-[9px] font-mono font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-1 py-0.2 rounded border border-slate-200 dark:border-slate-700 leading-none mb-1 shadow-2xs">
-              #{product.code}
+              {formatProductCode(product.code)}
             </span>
             <div
               onClick={handleImageClick}

@@ -167,3 +167,15 @@ export const formatTitleCase = (text: string): string => {
     .join('');
 };
 
+/**
+ * Formata o código do produto para exibição com exatamente um prefixo "#",
+ * evitando duplicação ("##") sem alterar o valor salvo no banco.
+ */
+export const formatProductCode = (code?: string | null): string => {
+  const trimmed = (code || '').trim();
+  if (!trimmed) return '';
+  const withoutLeadingHashes = trimmed.replace(/^#+/, '');
+  return withoutLeadingHashes ? `#${withoutLeadingHashes}` : '#';
+};
+
+

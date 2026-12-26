@@ -393,13 +393,13 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
               {customers.map((c) => (
                 <div
                   key={c.id}
-                  className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between"
+                  className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between transition-colors"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <h3 className="font-extrabold text-slate-900 text-sm">{c.name}</h3>
-                        <p className="text-xs text-slate-500">{c.document || 'Sem documento informado'}</p>
+                        <h3 className="font-extrabold text-slate-900 dark:text-slate-100 text-sm">{c.name}</h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">{c.document || 'Sem documento informado'}</p>
                       </div>
                       {c.id !== 'cust-balcao' && (
                         <div className="flex items-center gap-1">
@@ -410,7 +410,7 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                               setEditingCustomer(c);
                               setIsCustomerModalOpen(true);
                             }}
-                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer border border-transparent hover:border-blue-100"
+                            className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 rounded-lg transition-colors cursor-pointer border border-transparent hover:border-blue-100 dark:hover:border-blue-900/60"
                             title="Editar Cliente"
                           >
                             <Edit2 className="w-4 h-4" />
@@ -419,7 +419,7 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                             type="button"
                             id={`btn-delete-cust-${c.id}`}
                             onClick={() => setCustomerToDelete(c)}
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer border border-transparent hover:border-red-100"
+                            className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg transition-colors cursor-pointer border border-transparent hover:border-red-100 dark:hover:border-red-900/60"
                             title="Excluir Cliente"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -428,31 +428,31 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                       )}
                     </div>
 
-                    <div className="mt-3 space-y-1 text-xs text-slate-600">
+                    <div className="mt-3 space-y-1 text-xs text-slate-600 dark:text-slate-300">
                       {c.phone && (
                         <div className="flex items-center gap-1.5">
-                          <Phone className="w-3.5 h-3.5 text-slate-400" />
+                          <Phone className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                           <span>{c.phone}</span>
                         </div>
                       )}
                       {c.email && (
                         <div className="flex items-center gap-1.5">
-                          <Mail className="w-3.5 h-3.5 text-slate-400" />
+                          <Mail className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                           <span>{c.email}</span>
                         </div>
                       )}
                       {c.address && (
                         <div className="flex items-center gap-1.5">
-                          <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                          <MapPin className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                           <span className="truncate">{c.address}</span>
                         </div>
                       )}
                     </div>
                   </div>
 
-                  <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
-                    <span className="text-slate-500 font-medium">Limite de Crédito:</span>
-                    <span className="font-black text-slate-900">{formatCurrency(c.creditLimit || 0)}</span>
+                  <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">Limite de Crédito:</span>
+                    <span className="font-black text-slate-900 dark:text-slate-100">{formatCurrency(c.creditLimit || 0)}</span>
                   </div>
                 </div>
               ))}
