@@ -48,11 +48,6 @@ export const ActionBanner: React.FC<ActionBannerProps> = ({ onOpenCart, onOpenCh
                   ? formatCurrency(lastAddedItem.total)
                   : 'R$ 0,00'}
               </span>
-              {hasItems && lastAddedItem && lastAddedItem.quantity > 1 && (
-                <span className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                  ({lastAddedItem.quantity}x {formatCurrency(lastAddedItem.unitPrice)})
-                </span>
-              )}
             </div>
           </div>
         </button>

@@ -189,6 +189,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   };
 
   useEffect(() => {
+    if (!isOpen) return;
+
     setPendingProcessedImages((prev) => {
       if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
       return null;
@@ -222,11 +224,16 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setUnit('UN');
       setImageUrl('');
     }
+    setIsQuickAddCategory(false);
+    setQuickCategoryName('');
+    setQuickCategoryError(null);
     setIsStockMovementOpen(false);
     setStockMovementType('add');
     setStockMovementQty(1);
     setError(null);
-  }, [productToEdit, isOpen, categories]);
+    // Intentionally omit `categories` so creating/syncing a category never resets typed product fields.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [productToEdit, isOpen]);
 
   if (!isOpen) return null;
 
@@ -261,7 +268,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       ? Math.max(0, parseFloat(cleanMinStockStr))
       : 0;
 
-    const selectedCategory = categories.find((c) => c.id === categoryId);
+    const selectedCategory =
+      localCategories.find((c) => c.id === categoryId) ||
+      categories.find((c) => c.id === categoryId);
     const activeCompanyId = companyId || getTenantId();
     const targetProductId = productToEdit ? productToEdit.id : generateNewProductId();
 
