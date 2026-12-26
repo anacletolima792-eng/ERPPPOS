@@ -196,7 +196,7 @@ export const ImageMigrationPanel: React.FC = () => {
           <button
             type="button"
             onClick={handleResetCheckpoint}
-            className="px-2.5 py-2 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer"
+            className="px-2.5 py-2 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer"
             title="Reiniciar cursor de varredura"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -208,19 +208,19 @@ export const ImageMigrationPanel: React.FC = () => {
       {stats && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
           <div className="p-2.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700">
-            <span className="text-[11px] text-slate-500 block">Pendentes Base64</span>
-            <strong className="text-sm font-black text-amber-600">{stats.pendingMigrationCount}</strong>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Pendentes Base64</span>
+            <strong className="text-sm font-black text-amber-600 dark:text-amber-400">{stats.pendingMigrationCount}</strong>
           </div>
           <div className="p-2.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700">
-            <span className="text-[11px] text-slate-500 block">Verificadas c/ Backup</span>
-            <strong className="text-sm font-black text-blue-600">{stats.migratedWithBackupCount}</strong>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Verificadas c/ Backup</span>
+            <strong className="text-sm font-black text-blue-600 dark:text-blue-400">{stats.migratedWithBackupCount}</strong>
           </div>
           <div className="p-2.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700">
-            <span className="text-[11px] text-slate-500 block">100% no Storage</span>
-            <strong className="text-sm font-black text-emerald-600">{stats.storageOptimizedCount}</strong>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 block">100% no Storage</span>
+            <strong className="text-sm font-black text-emerald-600 dark:text-emerald-400">{stats.storageOptimizedCount}</strong>
           </div>
           <div className="p-2.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700">
-            <span className="text-[11px] text-slate-500 block">Peso Base64 no Banco</span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Peso Base64 no Banco</span>
             <strong className="text-sm font-black text-slate-800 dark:text-slate-100">
               {formatBytesCompact(stats.estimatedBase64Bytes)}
             </strong>

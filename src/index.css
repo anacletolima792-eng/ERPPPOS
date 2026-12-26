@@ -44,6 +44,36 @@ html.dark body {
   background: #94a3b8;
 }
 
+@keyframes calendarSlideDown {
+  from {
+    opacity: 0.4;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes calendarSlideUp {
+  from {
+    opacity: 0.4;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.calendar-slide-down {
+  animation: calendarSlideDown 160ms ease-out;
+}
+
+.calendar-slide-up {
+  animation: calendarSlideUp 160ms ease-out;
+}
+
 /* Thermal receipt print styles for 80mm / 58mm POS Printers */
 #root {
   min-height: 100vh;

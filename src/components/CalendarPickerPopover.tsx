@@ -3,6 +3,7 @@ import { ArrowUp, ArrowDown, ChevronDown, Calendar as CalendarIcon, Check } from
 import { DateFilterConfig } from './DateFilterModal';
 import { formatDateOnly } from '../utils/formatters';
 import { Sale } from '../types';
+import { useCalendarMonthScroll } from '../hooks/useCalendarMonthScroll';
 
 interface CalendarPickerPopoverProps {
   isOpen: boolean;
@@ -207,26 +208,33 @@ export const CalendarPickerPopover: React.FC<CalendarPickerPopoverProps> = ({
     return map;
   }, [sales]);
 
-  if (!isOpen) return null;
-
   // Month navigation
   const handlePrevMonth = () => {
     if (viewMonth === 0) {
       setViewMonth(11);
-      setViewYear((prev) => prev - 1);
+      setViewYear(viewYear - 1);
     } else {
-      setViewMonth((prev) => prev - 1);
+      setViewMonth(viewMonth - 1);
     }
   };
 
   const handleNextMonth = () => {
     if (viewMonth === 11) {
       setViewMonth(0);
-      setViewYear((prev) => prev + 1);
+      setViewYear(viewYear + 1);
     } else {
-      setViewMonth((prev) => prev + 1);
+      setViewMonth(viewMonth + 1);
     }
   };
+
+  const { scrollAreaRef, triggerPrev, triggerNext, animationClass } = useCalendarMonthScroll({
+    isOpen,
+    isDisabled: isMonthSelectOpen,
+    onPrevMonth: handlePrevMonth,
+    onNextMonth: handleNextMonth,
+  });
+
+  if (!isOpen) return null;
 
   // Calendar matrix calculations
   const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
@@ -436,25 +444,29 @@ export const CalendarPickerPopover: React.FC<CalendarPickerPopoverProps> = ({
         </div>
       )}
 
-      {/* Calendar Header: "setembro de 2026 ▾" and arrows ↑ ↓ */}
-      <div className="flex items-center justify-between px-1 py-1 mb-2 relative">
-        {/* Month Year Selector */}
-        <div className="relative">
-          <button
-            type="button"
-            id="btn-calendar-month-toggle"
-            onClick={() => setIsMonthSelectOpen(!isMonthSelectOpen)}
-            className="flex items-center gap-1 text-sm font-black text-slate-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer py-0.5 rounded"
-          >
-            <span>
-              {MONTH_NAMES_PT[viewMonth]} de {viewYear}
-            </span>
-            <span className="text-xs">▾</span>
-          </button>
+      <div ref={scrollAreaRef} className={isMonthSelectOpen ? '' : 'touch-none'}>
+        {/* Calendar Header: "setembro de 2026 ▾" and arrows ↑ ↓ */}
+        <div className="flex items-center justify-between px-1 py-1 mb-2 relative">
+          {/* Month Year Selector */}
+          <div className="relative">
+            <button
+              type="button"
+              id="btn-calendar-month-toggle"
+              onClick={() => setIsMonthSelectOpen(!isMonthSelectOpen)}
+              className="flex items-center gap-1 text-sm font-black text-slate-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer py-0.5 rounded"
+            >
+              <span key={`${viewYear}-${viewMonth}`} className={animationClass}>
+                {MONTH_NAMES_PT[viewMonth]} de {viewYear}
+              </span>
+              <span className="text-xs">▾</span>
+            </button>
 
-          {/* Quick Month / Year Dropdown */}
-          {isMonthSelectOpen && (
-            <div className="absolute top-full left-0 mt-1 z-60 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-2 w-48 text-xs animate-in fade-in">
+            {/* Quick Month / Year Dropdown */}
+            {isMonthSelectOpen && (
+              <div
+                data-month-dropdown="true"
+                className="absolute top-full left-0 mt-1 z-60 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-2 w-48 text-xs animate-in fade-in"
+              >
               <div className="mb-2">
                 <span className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
                   Ano
@@ -500,28 +512,28 @@ export const CalendarPickerPopover: React.FC<CalendarPickerPopoverProps> = ({
           )}
         </div>
 
-        {/* Up and Down Arrows (↑ and ↓) */}
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            id="btn-calendar-prev-month"
-            onClick={handlePrevMonth}
-            title="Mês anterior"
-            className="w-7 h-7 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
-          >
-            <ArrowUp className="w-4 h-4 stroke-[2.5]" />
-          </button>
-          <button
-            type="button"
-            id="btn-calendar-next-month"
-            onClick={handleNextMonth}
-            title="Próximo mês"
-            className="w-7 h-7 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
-          >
-            <ArrowDown className="w-4 h-4 stroke-[2.5]" />
-          </button>
+          {/* Up and Down Arrows (↑ and ↓) */}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              id="btn-calendar-prev-month"
+              onClick={triggerPrev}
+              title="Mês anterior"
+              className="w-7 h-7 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <ArrowUp className="w-4 h-4 stroke-[2.5]" />
+            </button>
+            <button
+              type="button"
+              id="btn-calendar-next-month"
+              onClick={triggerNext}
+              title="Próximo mês"
+              className="w-7 h-7 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <ArrowDown className="w-4 h-4 stroke-[2.5]" />
+            </button>
+          </div>
         </div>
-      </div>
 
       {/* Weekday Row: D S T Q Q S S */}
       <div className="grid grid-cols-7 gap-1 text-center mb-1">
@@ -535,47 +547,53 @@ export const CalendarPickerPopover: React.FC<CalendarPickerPopoverProps> = ({
         ))}
       </div>
 
-      {/* Days Grid: 7 columns */}
-      <div className="grid grid-cols-7 gap-1 text-center">
-        {cells.map((cell, idx) => {
-          const isSelected = isSelectedSingle(cell.dateStr);
-          const isEndpoint = isRangeEndpoint(cell.dateStr);
-          const inRange = isWithinRange(cell.dateStr);
-          const saleCount = salesCountByDate.get(cell.dateStr) || 0;
-          const hasSale = saleCount > 0;
+        {/* Days Grid: 7 columns */}
+        <div className="overflow-hidden">
+          <div
+            key={`${viewYear}-${viewMonth}`}
+            className={`grid grid-cols-7 gap-1 text-center ${animationClass}`}
+          >
+            {cells.map((cell, idx) => {
+              const isSelected = isSelectedSingle(cell.dateStr);
+              const isEndpoint = isRangeEndpoint(cell.dateStr);
+              const inRange = isWithinRange(cell.dateStr);
+              const saleCount = salesCountByDate.get(cell.dateStr) || 0;
+              const hasSale = saleCount > 0;
 
-          return (
-            <button
-              key={`${cell.dateStr}-${idx}`}
-              type="button"
-              onClick={() => handleDayClick(cell.dateStr)}
-              title={hasSale ? `${saleCount} ${saleCount === 1 ? 'venda' : 'vendas'} neste dia` : undefined}
-              className={`h-9 w-full rounded text-xs transition-all flex items-center justify-center pb-1 cursor-pointer relative ${
-                isSelected || isEndpoint
-                  ? 'bg-blue-600 text-white font-black border-2 border-black dark:border-white rounded-md shadow-xs z-10 scale-105'
-                  : inRange
-                  ? 'bg-blue-100 dark:bg-blue-950/70 text-blue-900 dark:text-blue-300 font-bold rounded-none'
-                  : cell.isCurrentMonth
-                  ? 'text-slate-900 dark:text-slate-100 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800'
-                  : 'text-slate-400 dark:text-slate-600 font-normal hover:bg-slate-50 dark:hover:bg-slate-800/50'
-              }`}
-            >
-              <span>{cell.dayNumber}</span>
-              {hasSale && (
-                <span
-                  aria-hidden="true"
-                  className={`absolute bottom-1 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full ${
+              return (
+                <button
+                  key={`${cell.dateStr}-${idx}`}
+                  type="button"
+                  onClick={() => handleDayClick(cell.dateStr)}
+                  title={hasSale ? `${saleCount} ${saleCount === 1 ? 'venda' : 'vendas'} neste dia` : undefined}
+                  className={`h-9 w-full rounded text-xs transition-all flex items-center justify-center pb-1 cursor-pointer relative ${
                     isSelected || isEndpoint
-                      ? 'bg-white'
+                      ? 'bg-blue-600 text-white font-black border-2 border-black dark:border-white rounded-md shadow-xs z-10 scale-105'
+                      : inRange
+                      ? 'bg-blue-100 dark:bg-blue-950/70 text-blue-900 dark:text-blue-300 font-bold rounded-none'
                       : cell.isCurrentMonth
-                      ? 'bg-emerald-500 dark:bg-emerald-400'
-                      : 'bg-emerald-400/60 dark:bg-emerald-500/50'
+                      ? 'text-slate-900 dark:text-slate-100 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800'
+                      : 'text-slate-400 dark:text-slate-600 font-normal hover:bg-slate-50 dark:hover:bg-slate-800/50'
                   }`}
-                />
-              )}
-            </button>
-          );
-        })}
+                >
+                  <span>{cell.dayNumber}</span>
+                  {hasSale && (
+                    <span
+                      aria-hidden="true"
+                      className={`absolute bottom-1 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full ${
+                        isSelected || isEndpoint
+                          ? 'bg-white'
+                          : cell.isCurrentMonth
+                          ? 'bg-emerald-500 dark:bg-emerald-400'
+                          : 'bg-emerald-400/60 dark:bg-emerald-500/50'
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* If Range mode is active and dates are chosen, show Apply button */}

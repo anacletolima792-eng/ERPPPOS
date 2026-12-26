@@ -465,8 +465,8 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="font-extrabold text-slate-900 text-base">Categorias de Produtos</h2>
-                <p className="text-xs text-slate-500">Agrupamento para filtros rápidos no PDV</p>
+                <h2 className="font-extrabold text-slate-900 dark:text-slate-100 text-base">Categorias de Produtos</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Agrupamento para filtros rápidos no PDV</p>
               </div>
               <button
                 type="button"
@@ -486,14 +486,14 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
               {categories.map((cat) => (
                 <div
                   key={cat.id}
-                  className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex items-center justify-between"
+                  className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between transition-colors"
                 >
                   <div className="flex items-center gap-2.5">
                     <div
                       className="w-3.5 h-3.5 rounded-full"
                       style={{ backgroundColor: cat.color || '#2563eb' }}
                     />
-                    <span className="font-extrabold text-slate-900 text-sm">{cat.name}</span>
+                    <span className="font-extrabold text-slate-900 dark:text-slate-100 text-sm">{cat.name}</span>
                   </div>
                   <div className="flex items-center gap-1">
                     <button
@@ -503,7 +503,7 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                         setEditingCategory(cat);
                         setIsCategoryModalOpen(true);
                       }}
-                      className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer border border-transparent hover:border-blue-100"
+                      className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 rounded-lg transition-colors cursor-pointer border border-transparent hover:border-blue-100 dark:hover:border-blue-900/60"
                       title="Editar Categoria"
                     >
                       <Edit2 className="w-4 h-4" />
@@ -512,7 +512,7 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                       type="button"
                       id={`btn-delete-cat-${cat.id}`}
                       onClick={() => setCategoryToDelete(cat)}
-                      className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer border border-transparent hover:border-red-100"
+                      className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg transition-colors cursor-pointer border border-transparent hover:border-red-100 dark:hover:border-red-900/60"
                       title="Excluir Categoria"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -529,8 +529,8 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="font-extrabold text-slate-900 text-base">Operadores & Acesso</h2>
-                <p className="text-xs text-slate-500">Controle de papéis (Admin vs Operador) e PINs</p>
+                <h2 className="font-extrabold text-slate-900 dark:text-slate-100 text-base">Operadores & Acesso</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Controle de papéis (Admin vs Operador) e PINs</p>
               </div>
               {isAdmin && (
                 <button
@@ -554,15 +554,17 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                 return (
                   <div
                     key={u.id}
-                    className={`p-4 rounded-2xl border shadow-xs flex items-center justify-between ${
-                      isCurrent ? 'bg-blue-50/40 border-blue-200' : 'bg-white border-slate-200'
+                    className={`p-4 rounded-2xl border shadow-xs flex items-center justify-between transition-colors ${
+                      isCurrent
+                        ? 'bg-blue-50/40 dark:bg-blue-950/30 border-blue-200 dark:border-blue-800/70'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
                     }`}
                   >
                     <div className="flex items-center gap-3">
                       <div
                         className={`w-10 h-10 rounded-lg font-bold flex items-center justify-center text-sm ${
                           u.role === 'admin'
-                            ? 'bg-slate-900 text-white'
+                            ? 'bg-slate-900 dark:bg-slate-700 text-white'
                             : 'bg-blue-600 text-white'
                         }`}
                       >
@@ -570,25 +572,25 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                       </div>
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="font-extrabold text-slate-900 text-sm">{u.name}</span>
+                          <span className="font-extrabold text-slate-900 dark:text-slate-100 text-sm">{u.name}</span>
                           {isCurrent && (
                             <span className="text-[10px] font-bold bg-blue-600 text-white px-1.5 py-0.2 rounded">
                               Ativo
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-slate-500">{u.email}</p>
-                        <div className="flex items-center gap-2 mt-1">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">{u.email}</p>
+                        <div className="flex items-center gap-2 mt-1 flex-wrap">
                           <span
                             className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full ${
                               u.role === 'admin'
-                                ? 'bg-slate-100 text-slate-800 border border-slate-200'
-                                : 'bg-blue-50 text-blue-700 border border-blue-100'
+                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700'
+                                : 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-100 dark:border-blue-900/60'
                             }`}
                           >
                             {u.role === 'admin' ? 'Administrador' : 'Operador (PDV, Estoque, Vendas)'}
                           </span>
-                          <span className="text-[11px] text-slate-400 font-mono">PIN: ••••</span>
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono">PIN: ••••</span>
                         </div>
                       </div>
                     </div>
@@ -602,7 +604,7 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                             setEditingUser(u);
                             setIsUserModalOpen(true);
                           }}
-                          className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors border border-slate-200 cursor-pointer shadow-2xs"
+                          className="p-2 text-slate-400 dark:text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 rounded-lg transition-colors border border-slate-200 dark:border-slate-700 cursor-pointer shadow-2xs"
                           title="Editar Operador"
                         >
                           <Edit2 className="w-4 h-4" />
@@ -612,7 +614,7 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                             type="button"
                             id={`btn-delete-user-${u.id}`}
                             onClick={() => setUserToDelete(u)}
-                            className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors border border-slate-200 cursor-pointer shadow-2xs"
+                            className="p-2 text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg transition-colors border border-slate-200 dark:border-slate-700 cursor-pointer shadow-2xs"
                             title="Excluir Operador"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -640,7 +642,7 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                   type="text"
                   value={companyName}
                   onChange={(e) => setCompanyName(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-xs font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:bg-white dark:focus:bg-slate-850 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full px-3.5 py-2.5 text-xs font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
 
@@ -651,7 +653,7 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                     type="text"
                     value={companyCnpj}
                     onChange={(e) => setCompanyCnpj(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:bg-white dark:focus:bg-slate-850 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
                 <div>
@@ -660,7 +662,7 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                     type="text"
                     value={companyPhone}
                     onChange={(e) => setCompanyPhone(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:bg-white dark:focus:bg-slate-850 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
               </div>
@@ -671,7 +673,7 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                   type="text"
                   value={companyAddress}
                   onChange={(e) => setCompanyAddress(e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:bg-white dark:focus:bg-slate-850 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
 
@@ -682,7 +684,7 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                     type="text"
                     value={companyPixKey}
                     onChange={(e) => setCompanyPixKey(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:bg-white dark:focus:bg-slate-850 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
                 <div>
@@ -691,7 +693,7 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
                     type="text"
                     value={companyReceiptMsg}
                     onChange={(e) => setCompanyReceiptMsg(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:bg-white dark:focus:bg-slate-850 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
               </div>
@@ -730,19 +732,19 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
 
         {/* SECTION 5: DATABASE & CLEANUP */}
         {activeSection === 'database' && (
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs max-w-2xl space-y-4">
+          <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs max-w-2xl space-y-4 transition-colors">
             <div>
-              <h2 className="font-extrabold text-slate-900 text-base">Banco de Dados Firestore</h2>
-              <p className="text-xs text-slate-500">Conexão em tempo real e gerenciamento da base de dados</p>
+              <h2 className="font-extrabold text-slate-900 dark:text-slate-100 text-base">Banco de Dados Firestore</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Conexão em tempo real e gerenciamento da base de dados</p>
             </div>
 
-            <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-3">
+            <div className="p-4 bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900/60 rounded-xl flex items-center gap-3">
               <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
                 <Check className="w-5 h-5" />
               </div>
               <div>
-                <h4 className="font-bold text-emerald-950 text-xs">Conexão Firestore Ativa</h4>
-                <p className="text-[11px] text-emerald-800">
+                <h4 className="font-bold text-emerald-950 dark:text-emerald-200 text-xs">Conexão Firestore Ativa</h4>
+                <p className="text-[11px] text-emerald-800 dark:text-emerald-300/90">
                   Todas as vendas, itens de estoque, clientes e operadores sincronizam em tempo real na nuvem.
                 </p>
               </div>
@@ -752,22 +754,22 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
             <ImageMigrationPanel />
 
             {/* Clear Database Card */}
-            <div className="p-4 bg-red-50/70 border border-red-200 rounded-xl space-y-3">
+            <div className="p-4 bg-red-50/70 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-xl space-y-3">
               <div className="flex items-start gap-2.5">
-                <div className="p-2 bg-red-100 text-red-700 rounded-lg shrink-0 mt-0.5">
+                <div className="p-2 bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-400 rounded-lg shrink-0 mt-0.5">
                   <Trash2 className="w-4 h-4" />
                 </div>
                 <div>
-                  <h4 className="font-bold text-red-950 text-xs sm:text-sm">
+                  <h4 className="font-bold text-red-950 dark:text-red-200 text-xs sm:text-sm">
                     Limpar Base de Dados (Zerar Sistema)
                   </h4>
-                  <p className="text-xs text-red-800 mt-1 leading-relaxed">
+                  <p className="text-xs text-red-800 dark:text-red-300/90 mt-1 leading-relaxed">
                     Exclua todos os dados de produtos, vendas realizadas, clientes e categorias do banco de dados para começar a cadastrar os dados reais da sua empresa com uma base 100% limpa.
                   </p>
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-red-200/60 flex flex-wrap items-center justify-between gap-2">
+              <div className="pt-2 border-t border-red-200/60 dark:border-red-900/50 flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
                   id="btn-clear-all-data-more"
@@ -781,8 +783,8 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
               </div>
 
               {clearSuccess && deletedSummary && (
-                <div className="p-3 bg-emerald-100 border border-emerald-300 rounded-lg text-xs font-bold text-emerald-900 flex items-center gap-2">
-                  <Check className="w-4 h-4 text-emerald-700 shrink-0" />
+                <div className="p-3 bg-emerald-100 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-800 rounded-lg text-xs font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+                  <Check className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                   <span>
                     Base de dados limpa com sucesso! Removidos: {deletedSummary.products} produtos,{' '}
                     {deletedSummary.sales} vendas, {deletedSummary.customers} clientes e{' '}
@@ -798,87 +800,87 @@ export const MorePage: React.FC<MorePageProps> = ({ customers, categories, users
       {/* Confirmation Modal to Clear Database */}
       {isConfirmClearModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-3 sm:p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 duration-150">
-            <div className="p-5 bg-red-50 border-b border-red-100 flex items-center justify-between">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-150">
+            <div className="p-5 bg-red-50 dark:bg-red-950/40 border-b border-red-100 dark:border-red-900/50 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 bg-red-600 text-white rounded-xl">
                   <AlertTriangle className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-slate-900 text-base">Limpar Base de Dados?</h3>
-                  <p className="text-xs text-red-700 font-medium">Esta ação não poderá ser desfeita</p>
+                  <h3 className="font-extrabold text-slate-900 dark:text-slate-100 text-base">Limpar Base de Dados?</h3>
+                  <p className="text-xs text-red-700 dark:text-red-400 font-medium">Esta ação não poderá ser desfeita</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setIsConfirmClearModalOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-white transition-colors cursor-pointer"
+                className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg hover:bg-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-5 space-y-3.5 text-xs text-slate-700">
+            <div className="p-5 space-y-3.5 text-xs text-slate-700 dark:text-slate-300">
               <p className="leading-relaxed">
                 Você está prestes a excluir permanentemente os registros da base de dados Firestore. Selecione o que deseja limpar:
               </p>
 
-              <div className="space-y-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800">
+              <div className="space-y-2 bg-slate-50 dark:bg-slate-800/70 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
+                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800 dark:text-slate-200">
                   <input
                     type="checkbox"
                     checked={clearProducts}
                     onChange={(e) => setClearProducts(e.target.checked)}
-                    className="w-4 h-4 text-red-600 rounded border-slate-300 focus:ring-red-500"
+                    className="w-4 h-4 text-red-600 rounded border-slate-300 dark:border-slate-600 focus:ring-red-500"
                   />
                   <span>Todos os Produtos e Estoque</span>
                 </label>
 
-                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800">
+                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800 dark:text-slate-200">
                   <input
                     type="checkbox"
                     checked={clearSales}
                     onChange={(e) => setClearSales(e.target.checked)}
-                    className="w-4 h-4 text-red-600 rounded border-slate-300 focus:ring-red-500"
+                    className="w-4 h-4 text-red-600 rounded border-slate-300 dark:border-slate-600 focus:ring-red-500"
                   />
                   <span>Todo o Histórico de Vendas</span>
                 </label>
 
-                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800">
+                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800 dark:text-slate-200">
                   <input
                     type="checkbox"
                     checked={clearCustomers}
                     onChange={(e) => setClearCustomers(e.target.checked)}
-                    className="w-4 h-4 text-red-600 rounded border-slate-300 focus:ring-red-500"
+                    className="w-4 h-4 text-red-600 rounded border-slate-300 dark:border-slate-600 focus:ring-red-500"
                   />
                   <span>Todos os Clientes Cadastrados</span>
                 </label>
 
-                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800">
+                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800 dark:text-slate-200">
                   <input
                     type="checkbox"
                     checked={clearCategories}
                     onChange={(e) => setClearCategories(e.target.checked)}
-                    className="w-4 h-4 text-red-600 rounded border-slate-300 focus:ring-red-500"
+                    className="w-4 h-4 text-red-600 rounded border-slate-300 dark:border-slate-600 focus:ring-red-500"
                   />
                   <span>Todas as Categorias</span>
                 </label>
               </div>
 
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="p-3 bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-900/60 rounded-xl text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                 <span className="text-[11px] leading-tight">
                   Os operadores/usuários de acesso ao sistema não serão excluídos para que você não perca o acesso.
                 </span>
               </div>
             </div>
 
-            <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+            <div className="p-4 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setIsConfirmClearModalOpen(false)}
                 disabled={isClearing}
-                className="px-4 py-2.5 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs rounded-xl border border-slate-200 cursor-pointer transition-colors"
+                className="px-4 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer transition-colors"
               >
                 Cancelar
               </button>

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { Sale } from '../types';
 import { formatCurrency, formatDateOnly, formatMonthYear } from '../utils/formatters';
+import { useCalendarMonthScroll } from '../hooks/useCalendarMonthScroll';
 
 export type DateFilterType =
   | 'today'
@@ -189,26 +190,33 @@ export const DateFilterModal: React.FC<DateFilterModalProps> = ({
     return map;
   }, [sales]);
 
-  if (!isOpen) return null;
-
   // Month navigation
   const handlePrevMonth = () => {
     if (viewMonth === 0) {
       setViewMonth(11);
-      setViewYear((prev) => prev - 1);
+      setViewYear(viewYear - 1);
     } else {
-      setViewMonth((prev) => prev - 1);
+      setViewMonth(viewMonth - 1);
     }
   };
 
   const handleNextMonth = () => {
     if (viewMonth === 11) {
       setViewMonth(0);
-      setViewYear((prev) => prev + 1);
+      setViewYear(viewYear + 1);
     } else {
-      setViewMonth((prev) => prev + 1);
+      setViewMonth(viewMonth + 1);
     }
   };
+
+  const { scrollAreaRef, triggerPrev, triggerNext, animationClass } = useCalendarMonthScroll({
+    isOpen,
+    isDisabled: isMonthSelectOpen,
+    onPrevMonth: handlePrevMonth,
+    onNextMonth: handleNextMonth,
+  });
+
+  if (!isOpen) return null;
 
   // Calendar calculations
   const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
@@ -424,22 +432,26 @@ export const DateFilterModal: React.FC<DateFilterModalProps> = ({
             </div>
           )}
 
-          {/* Calendar Header: "setembro de 2026 ▾" and arrows ↑ ↓ */}
-          <div className="flex items-center justify-between px-1 py-0.5 relative">
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setIsMonthSelectOpen(!isMonthSelectOpen)}
-                className="flex items-center gap-1 text-sm font-black text-slate-900 hover:text-blue-600 transition-colors cursor-pointer py-0.5 rounded"
-              >
-                <span>
-                  {MONTH_NAMES_PT[viewMonth]} de {viewYear}
-                </span>
-                <span className="text-xs">▾</span>
-              </button>
+          <div ref={scrollAreaRef} className={isMonthSelectOpen ? '' : 'touch-none'}>
+            {/* Calendar Header: "setembro de 2026 ▾" and arrows ↑ ↓ */}
+            <div className="flex items-center justify-between px-1 py-0.5 mb-1 relative">
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setIsMonthSelectOpen(!isMonthSelectOpen)}
+                  className="flex items-center gap-1 text-sm font-black text-slate-900 hover:text-blue-600 transition-colors cursor-pointer py-0.5 rounded"
+                >
+                  <span key={`${viewYear}-${viewMonth}`} className={animationClass}>
+                    {MONTH_NAMES_PT[viewMonth]} de {viewYear}
+                  </span>
+                  <span className="text-xs">▾</span>
+                </button>
 
-              {isMonthSelectOpen && (
-                <div className="absolute top-full left-0 mt-1 z-60 bg-white border border-slate-200 rounded-xl shadow-xl p-2 w-48 text-xs">
+                {isMonthSelectOpen && (
+                  <div
+                    data-month-dropdown="true"
+                    className="absolute top-full left-0 mt-1 z-60 bg-white border border-slate-200 rounded-xl shadow-xl p-2 w-48 text-xs"
+                  >
                   <div className="mb-2">
                     <span className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
                       Ano
@@ -484,25 +496,25 @@ export const DateFilterModal: React.FC<DateFilterModalProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={handlePrevMonth}
-                title="Mês anterior"
-                className="w-7 h-7 rounded-md hover:bg-slate-100 text-slate-800 flex items-center justify-center transition-colors cursor-pointer"
-              >
-                <ArrowUp className="w-4 h-4 stroke-[2.5]" />
-              </button>
-              <button
-                type="button"
-                onClick={handleNextMonth}
-                title="Próximo mês"
-                className="w-7 h-7 rounded-md hover:bg-slate-100 text-slate-800 flex items-center justify-center transition-colors cursor-pointer"
-              >
-                <ArrowDown className="w-4 h-4 stroke-[2.5]" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={triggerPrev}
+                  title="Mês anterior"
+                  className="w-7 h-7 rounded-md hover:bg-slate-100 text-slate-800 flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <ArrowUp className="w-4 h-4 stroke-[2.5]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={triggerNext}
+                  title="Próximo mês"
+                  className="w-7 h-7 rounded-md hover:bg-slate-100 text-slate-800 flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <ArrowDown className="w-4 h-4 stroke-[2.5]" />
+                </button>
+              </div>
             </div>
-          </div>
 
           {/* Weekday Row: D S T Q Q S S */}
           <div className="grid grid-cols-7 gap-1 text-center mb-0.5">
@@ -516,47 +528,53 @@ export const DateFilterModal: React.FC<DateFilterModalProps> = ({
             ))}
           </div>
 
-          {/* Days Grid: 7 columns */}
-          <div className="grid grid-cols-7 gap-1 text-center">
-            {cells.map((cell, idx) => {
-              const isSelected = isSelectedSingle(cell.dateStr);
-              const isEndpoint = isRangeEndpoint(cell.dateStr);
-              const inRange = isWithinRange(cell.dateStr);
-              const saleCount = salesCountByDate.get(cell.dateStr) || 0;
-              const hasSale = saleCount > 0;
+            {/* Days Grid: 7 columns */}
+            <div className="overflow-hidden">
+              <div
+                key={`${viewYear}-${viewMonth}`}
+                className={`grid grid-cols-7 gap-1 text-center ${animationClass}`}
+              >
+                {cells.map((cell, idx) => {
+                  const isSelected = isSelectedSingle(cell.dateStr);
+                  const isEndpoint = isRangeEndpoint(cell.dateStr);
+                  const inRange = isWithinRange(cell.dateStr);
+                  const saleCount = salesCountByDate.get(cell.dateStr) || 0;
+                  const hasSale = saleCount > 0;
 
-              return (
-                <button
-                  key={`${cell.dateStr}-${idx}`}
-                  type="button"
-                  onClick={() => handleDayClick(cell.dateStr)}
-                  title={hasSale ? `${saleCount} ${saleCount === 1 ? 'venda' : 'vendas'} neste dia` : undefined}
-                  className={`h-9 w-full rounded text-xs transition-all flex items-center justify-center pb-1 cursor-pointer relative ${
-                    isSelected || isEndpoint
-                      ? 'bg-blue-600 text-white font-black border-2 border-black rounded-md shadow-xs z-10 scale-105'
-                      : inRange
-                      ? 'bg-blue-100 text-blue-900 font-bold rounded-none'
-                      : cell.isCurrentMonth
-                      ? 'text-slate-900 font-semibold hover:bg-slate-100'
-                      : 'text-slate-400 font-normal hover:bg-slate-50'
-                  }`}
-                >
-                  <span>{cell.dayNumber}</span>
-                  {hasSale && (
-                    <span
-                      aria-hidden="true"
-                      className={`absolute bottom-1 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full ${
+                  return (
+                    <button
+                      key={`${cell.dateStr}-${idx}`}
+                      type="button"
+                      onClick={() => handleDayClick(cell.dateStr)}
+                      title={hasSale ? `${saleCount} ${saleCount === 1 ? 'venda' : 'vendas'} neste dia` : undefined}
+                      className={`h-9 w-full rounded text-xs transition-all flex items-center justify-center pb-1 cursor-pointer relative ${
                         isSelected || isEndpoint
-                          ? 'bg-white'
+                          ? 'bg-blue-600 text-white font-black border-2 border-black rounded-md shadow-xs z-10 scale-105'
+                          : inRange
+                          ? 'bg-blue-100 text-blue-900 font-bold rounded-none'
                           : cell.isCurrentMonth
-                          ? 'bg-emerald-500'
-                          : 'bg-emerald-400/60'
+                          ? 'text-slate-900 font-semibold hover:bg-slate-100'
+                          : 'text-slate-400 font-normal hover:bg-slate-50'
                       }`}
-                    />
-                  )}
-                </button>
-              );
-            })}
+                    >
+                      <span>{cell.dayNumber}</span>
+                      {hasSale && (
+                        <span
+                          aria-hidden="true"
+                          className={`absolute bottom-1 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full ${
+                            isSelected || isEndpoint
+                              ? 'bg-white'
+                              : cell.isCurrentMonth
+                              ? 'bg-emerald-500'
+                              : 'bg-emerald-400/60'
+                          }`}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
           {/* Quick Preview Badge */}
