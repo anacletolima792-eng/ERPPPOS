@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Printer, Share2, Check, SlidersHorizontal, ExternalLink, Download, RotateCcw } from 'lucide-react';
+import { X, Printer, Share2, Check, SlidersHorizontal, ExternalLink, ShoppingCart, RotateCcw } from 'lucide-react';
 import { Sale, StoreSettings } from '../types';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import { getStoreSettings } from '../services/firestoreService';
@@ -9,9 +9,10 @@ interface ReceiptModalProps {
   sale: Sale | null;
   isOpen: boolean;
   onClose: () => void;
+  onNewSale?: () => void;
 }
 
-export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClose }) => {
+export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClose, onNewSale }) => {
   const [storeSettings, setStoreSettings] = useState<StoreSettings | null>(null);
   const [copied, setCopied] = useState(false);
   const [paperWidth, setPaperWidth] = useState<'80mm' | '58mm'>('80mm');
@@ -602,21 +603,27 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ sale, isOpen, onClos
               type="button"
               id="btn-copy-receipt"
               onClick={handleShareWhatsApp}
-              className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-2xs cursor-pointer"
+              title={copied ? 'Copiado para WhatsApp!' : 'Copiar para WhatsApp'}
+              aria-label={copied ? 'Copiado para WhatsApp!' : 'Copiar para WhatsApp'}
+              className="w-11 h-10 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs flex items-center justify-center shrink-0 transition-colors shadow-2xs cursor-pointer active:scale-95"
             >
-              {copied ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
-              <span>{copied ? 'Copiado para WhatsApp!' : 'Copiar WhatsApp'}</span>
+              {copied ? <Check className="w-4 h-4" /> : <Share2 className="w-4 h-4" />}
             </button>
 
             <button
               type="button"
-              id="btn-download-txt-receipt"
-              onClick={handleDownloadTxt}
-              title="Baixar cupom em formato de texto para impressoras seriais/bluetooth"
-              className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors border border-slate-200 cursor-pointer"
+              id="btn-start-new-sale"
+              onClick={() => {
+                if (onNewSale) {
+                  onNewSale();
+                } else {
+                  onClose();
+                }
+              }}
+              className="flex-1 h-10 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-2xs cursor-pointer active:scale-98"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>Baixar TXT</span>
+              <ShoppingCart className="w-4 h-4 shrink-0" />
+              <span>Iniciar Nova Venda</span>
             </button>
           </div>
         </div>

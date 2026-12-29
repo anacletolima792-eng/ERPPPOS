@@ -285,6 +285,10 @@ export const PDVPage: React.FC<PDVPageProps> = ({ categories }) => {
         isOpen={isReceiptOpen}
         sale={completedSale}
         onClose={() => setIsReceiptOpen(false)}
+        onNewSale={() => {
+          setIsReceiptOpen(false);
+          setCompletedSale(null);
+        }}
       />
 
       <OperatorSwitchModal

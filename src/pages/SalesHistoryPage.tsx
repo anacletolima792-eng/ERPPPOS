@@ -40,9 +40,14 @@ import { QuoteModal } from '../components/QuoteModal';
 interface SalesHistoryPageProps {
   sales: Sale[];
   loading: boolean;
+  onNavigateToPDV?: () => void;
 }
 
-export const SalesHistoryPage: React.FC<SalesHistoryPageProps> = ({ sales, loading }) => {
+export const SalesHistoryPage: React.FC<SalesHistoryPageProps> = ({
+  sales,
+  loading,
+  onNavigateToPDV,
+}) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'returned' | 'canceled'>('all');
   const [paymentFilter, setPaymentFilter] = useState<string>('all');
@@ -499,6 +504,10 @@ export const SalesHistoryPage: React.FC<SalesHistoryPageProps> = ({ sales, loadi
         sale={receiptSale}
         isOpen={isReceiptOpen}
         onClose={() => setIsReceiptOpen(false)}
+        onNewSale={() => {
+          setIsReceiptOpen(false);
+          onNavigateToPDV?.();
+        }}
       />
 
       <DateFilterModal

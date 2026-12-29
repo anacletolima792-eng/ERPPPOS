@@ -104,6 +104,7 @@ const MainApp: React.FC = () => {
         <SalesHistoryPage
           sales={sales}
           loading={loading}
+          onNavigateToPDV={() => setActiveTab('pdv')}
         />
       )}
 
