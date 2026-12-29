@@ -17,7 +17,10 @@ const firestoreDbId = (firebaseConfig as any).firestoreDatabaseId || '(default)'
 export const db = getFirestore(app, firestoreDbId);
 
 // Initialize Cloud Storage
-export const storage = getStorage(app);
+const configuredBucket = (firebaseConfig as any).storageBucket as string | undefined;
+export const storage = configuredBucket
+  ? getStorage(app, configuredBucket.startsWith('gs://') ? configuredBucket : `gs://${configuredBucket}`)
+  : getStorage(app);
 
 export { firebaseConfig };
 

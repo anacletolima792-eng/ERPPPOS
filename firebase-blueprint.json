@@ -122,11 +122,29 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["quoteNumber", "items", "total", "validUntil", "status", "createdAt"]
+    },
+    "ProductImage": {
+      "title": "ProductImage",
+      "description": "Imagens WebP comprimidas (miniatura 100x100 e principal 400x400) armazenadas fora do documento do produto",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "variant": { "type": "string", "enum": ["thumb", "principal"] },
+        "dataUrl": { "type": "string", "maxLength": 250000 },
+        "mimeType": { "type": "string" },
+        "bytes": { "type": "number" },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["productId", "companyId", "variant", "dataUrl", "mimeType", "bytes", "updatedAt"]
     }
   },
   "firestore": {
     "users": { "schema": "User", "description": "Usuários do sistema" },
     "products": { "schema": "Product", "description": "Produtos cadastrados" },
+    "product_images": { "schema": "ProductImage", "description": "Imagens WebP otimizadas dos produtos em documentos separados" },
     "categories": { "schema": "Category", "description": "Categorias de produtos" },
     "customers": { "schema": "Customer", "description": "Clientes cadastrados" },
     "sales": { "schema": "Sale", "description": "Vendas realizadas" },

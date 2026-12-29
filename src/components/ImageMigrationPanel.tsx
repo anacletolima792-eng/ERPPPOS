@@ -110,7 +110,7 @@ export const ImageMigrationPanel: React.FC = () => {
         },
       });
       setStatusMessage(
-        `Limpeza concluída com segurança: ${res.cleaned} registro(s) tiveram o Base64 antigo removido após verificação no Storage (${res.skipped} preservado(s)).`
+        `Limpeza concluída com segurança: ${res.cleaned} registro(s) tiveram o Base64 antigo removido do produto após verificação na coleção de imagens (${res.skipped} preservado(s)).`
       );
       await handleAnalyze();
     } catch (err: any) {
@@ -135,10 +135,10 @@ export const ImageMigrationPanel: React.FC = () => {
         </div>
         <div className="flex-1 min-w-0">
           <h4 className="font-bold text-slate-900 dark:text-slate-100 text-xs sm:text-sm">
-            Otimização e Migração de Imagens (Base64 → Firebase Storage WebP)
+            Otimização e Migração de Imagens (Coleção Separada WebP)
           </h4>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-            Analisa produtos com fotos antigas em Base64 no Firestore, gera versões WebP (100x100 e 400x400), envia em pequenos lotes e verifica cada imagem antes de permitir a remoção do Base64 antigo.
+            Analisa produtos com fotos antigas em Base64 dentro do cadastro, gera versões WebP (100x100 e 400x400), move para uma coleção separada de imagens no Firestore (sem precisar do plano Blaze) e verifica cada foto antes de permitir a remoção do Base64 antigo.
           </p>
         </div>
       </div>
@@ -216,7 +216,7 @@ export const ImageMigrationPanel: React.FC = () => {
             <strong className="text-sm font-black text-blue-600 dark:text-blue-400">{stats.migratedWithBackupCount}</strong>
           </div>
           <div className="p-2.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700">
-            <span className="text-[11px] text-slate-500 dark:text-slate-400 block">100% no Storage</span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 block">100% Otimizadas</span>
             <strong className="text-sm font-black text-emerald-600 dark:text-emerald-400">{stats.storageOptimizedCount}</strong>
           </div>
           <div className="p-2.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700">

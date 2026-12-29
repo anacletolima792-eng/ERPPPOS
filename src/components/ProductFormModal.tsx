@@ -252,7 +252,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
     const trimmedExternalUrl = imageUrl.trim();
     if (trimmedExternalUrl.startsWith('data:')) {
-      setError('Imagens em Base64 não são permitidas no Firestore. Use câmera ou galeria para enviar ao Storage.');
+      setError('Imagens em Base64 não devem ser coladas no link. Use câmera ou galeria para salvar de forma otimizada.');
       return;
     }
 
@@ -559,7 +559,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                           pendingProcessedImages
                             ? 'Foto WebP pronta para envio'
                             : hasExistingStoredPhoto
-                            ? 'Foto armazenada no Storage'
+                            ? 'Foto WebP otimizada salva'
                             : 'Link externo (URL https://...)'
                         }
                         className="w-full h-9 sm:h-10 px-3 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-xl focus:outline-hidden focus:ring-1 focus:ring-orange-500 text-slate-700 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 font-medium"

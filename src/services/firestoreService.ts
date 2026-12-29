@@ -40,7 +40,11 @@ import {
 import { safeStorage } from '../utils/storage';
 import { formatTitleCase } from '../utils/formatters';
 import { filterProductsSemantically, parseSearchQuery } from '../utils/semanticSearch';
-import { deleteStorageFilesIfUnused } from './imageStorageService';
+import {
+  deleteStorageFilesIfUnused,
+  clearAllCachedProductImages,
+  PRODUCT_IMAGES_COLLECTION,
+} from './imageStorageService';
 
 // ==================== STRUCTURED ERROR HANDLING ====================
 export enum OperationType {
@@ -2522,7 +2526,11 @@ export const clearAllDatabaseData = async (options?: {
     }
   };
 
-  if (includeProducts) await clearCollection('products');
+  if (includeProducts) {
+    await clearCollection('products');
+    await clearCollection(PRODUCT_IMAGES_COLLECTION);
+    await clearAllCachedProductImages();
+  }
   if (includeSales) {
     await clearCollection('sales');
     await clearCollection('quotes');
